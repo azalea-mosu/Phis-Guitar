@@ -65,7 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
 
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::damping, 1 }, "Damping",
-        NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
+        NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.8f));
 
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::stiffness, 1 }, "Stiffness",

@@ -32,7 +32,7 @@ constexpr float kRepluckRemain = 0.25f;
 // ベンドでどこまで音程を上げられるか（分散フィルタの遅延の予算を決める）
 constexpr float kMaxBendUpRatio = 1.19f; // 3 半音
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
-constexpr float kPickCutoffBaseHz = 225.0f;
+constexpr float kPickCutoffBaseHz = 330.0f;
 
 float nextNoise(std::uint32_t& state)
 {
@@ -279,7 +279,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         excitation_[i] = (i < M ? 1.0f : 0.0f) - mean + 0.02f * nextNoise(rng_); // ごくわずかな擦れ
 
     // ---- ピックの硬さ: 1 次ローパスを 2 回（-12dB/oct） ----
-    // 遮断周波数は 225Hz 〜 7.2kHz（5 オクターブ）。標準（Brightness 0.5、ベロシティ 0.75）で約 1.8kHz。
+    // 遮断周波数は 330Hz 〜 10.6kHz（5 オクターブ）。標準（Brightness 0.5、ベロシティ 0.75）で約 2.6kHz。
     // 実機の DI 録音と比べて合わせた値（docs/learning/05-matching-reference.md）。
     // 弦がピックの縁を滑って離れるまでの時間が、理想的な「瞬間に離す」より高域を丸める。
     const float tone = std::clamp(0.6f * p.brightness + 0.4f * p.velocity, 0.0f, 1.0f);
