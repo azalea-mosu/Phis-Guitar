@@ -24,6 +24,8 @@ constexpr const char* vibratoRate = "vibratoRate";
 constexpr const char* bendRange = "bendRange";
 constexpr const char* legato = "legato";
 constexpr const char* stringMode = "stringMode";
+constexpr const char* pickupLevel[3] = { "bridgeLevel", "middleLevel", "neckLevel" };
+constexpr const char* stringLevel[6] = { "str6Level", "str5Level", "str4Level", "str3Level", "str2Level", "str1Level" };
 } // namespace ids
 
 PhisGuitarProcessor::PhisGuitarProcessor()
@@ -50,6 +52,10 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     bendRangeParam_ = apvts.getRawParameterValue(ids::bendRange);
     legatoParam_ = apvts.getRawParameterValue(ids::legato);
     stringModeParam_ = apvts.getRawParameterValue(ids::stringMode);
+    for (int k = 0; k < 3; ++k)
+        pickupLevelParam_[k] = apvts.getRawParameterValue(ids::pickupLevel[k]);
+    for (int s = 0; s < 6; ++s)
+        stringLevelParam_[s] = apvts.getRawParameterValue(ids::stringLevel[s]);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createParameterLayout()
@@ -60,12 +66,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     // NormalisableRange(最小, 最大, 刻み, スキュー): スキュー < 1 だと小さい値側が細かく操作できる
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::sustain, 1 }, "Sustain",
-        NormalisableRange<float>(0.5f, 30.0f, 0.01f, 0.5f), 12.0f,
+        NormalisableRange<float>(0.5f, 60.0f, 0.01f, 0.5f), 40.0f,
         AudioParameterFloatAttributes().withLabel("s")));
 
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::damping, 1 }, "Damping",
-        NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.8f));
+        NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.28f));
 
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::stiffness, 1 }, "Stiffness",
@@ -123,6 +129,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     layout.add(std::make_unique<AudioParameterBool>(ParameterID { ids::legato, 1 }, "Auto Legato", true));
     layout.add(std::make_unique<AudioParameterChoice>(
         ParameterID { ids::stringMode, 1 }, "String Select", StringArray { "Auto", "MIDI Channel" }, 0));
+
+    // ピックアップごと・弦ごとの出力。初期値は GuitarParams の値（実機の録音から）を使う
+    {
+        const phis::GuitarParams defaults;
+        const char* pickupNames[3] = { "Bridge PU Level", "Middle PU Level", "Neck PU Level" };
+        for (int k = 0; k < 3; ++k)
+            layout.add(std::make_unique<AudioParameterFloat>(
+                ParameterID { ids::pickupLevel[k], 1 }, pickupNames[k],
+                NormalisableRange<float>(-6.0f, 12.0f, 0.1f), defaults.pickupLevelDb[static_cast<std::size_t>(k)],
+                AudioParameterFloatAttributes().withLabel("dB")));
+        for (int s = 0; s < 6; ++s)
+            layout.add(std::make_unique<AudioParameterFloat>(
+                ParameterID { ids::stringLevel[s], 1 }, "String " + String(6 - s) + " Level",
+                NormalisableRange<float>(-6.0f, 6.0f, 0.1f), defaults.stringLevelDb[static_cast<std::size_t>(s)],
+                AudioParameterFloatAttributes().withLabel("dB")));
+    }
 
     // 出力は「ケーブルの先の電圧」で 0 dBFS = 1V。アンプシミュの入力に合わせて調整する
     layout.add(std::make_unique<AudioParameterFloat>(
@@ -224,6 +246,10 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.bendRangeSemitones = bendRangeParam_->load();
     params.autoLegato = legatoParam_->load() > 0.5f;
     params.stringMode = static_cast<int>(stringModeParam_->load());
+    for (std::size_t k = 0; k < 3; ++k)
+        params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
+    for (std::size_t s = 0; s < 6; ++s)
+        params.stringLevelDb[s] = stringLevelParam_[s]->load();
     guitar_.setParams(params);
     outputGain_.setTargetValue(juce::Decibels::decibelsToGain(outputParam_->load()));
 

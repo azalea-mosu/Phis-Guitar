@@ -41,6 +41,24 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
             processor_.apvts, defs[i].id, k.slider);
     }
 
+    // 4 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）
+    const std::array<Def, 9> levelDefs { {
+        { "bridgeLevel", "Bridge PU" }, { "middleLevel", "Middle PU" }, { "neckLevel", "Neck PU" },
+        { "str6Level", "6th Str" }, { "str5Level", "5th Str" }, { "str4Level", "4th Str" },
+        { "str3Level", "3rd Str" }, { "str2Level", "2nd Str" }, { "str1Level", "1st Str" },
+    } };
+    for (std::size_t i = 0; i < levelKnobs_.size(); ++i) {
+        auto& k = levelKnobs_[i];
+        k.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 18);
+        addAndMakeVisible(k.slider);
+        k.label.setText(levelDefs[i].name, juce::dontSendNotification);
+        k.label.setJustificationType(juce::Justification::centred);
+        addAndMakeVisible(k.label);
+        k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+            processor_.apvts, levelDefs[i].id, k.slider);
+    }
+
     // ComboBox の項目はパラメータの選択肢から作る（ID は 1 始まり）
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("selector")))
         selector_.addItemList(choice->choices, 1);
@@ -66,7 +84,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(780, 580);
+    setSize(780, 720);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -85,7 +103,7 @@ void PhisGuitarEditor::resized()
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 29.0f); // E2〜E6 の白鍵 29 個で幅いっぱい
 
-    const int rowHeight = area.getHeight() / 3;
+    const int rowHeight = area.getHeight() / 4;
     const int w = area.getWidth() / kKnobsPerRow;
     auto placeKnob = [](Knob& k, juce::Rectangle<int> cell) {
         cell = cell.reduced(6);
@@ -106,7 +124,13 @@ void PhisGuitarEditor::resized()
     for (std::size_t i = kKnobsPerRow; i < 2 * kKnobsPerRow - 1; ++i)
         placeKnob(knobs_[i], middle.removeFromLeft(w));
 
-    // 下段: 演奏。5 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
+    // 4 段目（一番下）: 出力のバランス 9 個
+    auto levels = area.removeFromBottom(rowHeight);
+    const int lw = levels.getWidth() / static_cast<int>(levelKnobs_.size());
+    for (auto& k : levelKnobs_)
+        placeKnob(k, levels.removeFromLeft(lw));
+
+    // 3 段目: 演奏。5 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
     auto bottom = area;
     for (std::size_t i = 2 * kKnobsPerRow - 1; i < knobs_.size(); ++i)
         placeKnob(knobs_[i], bottom.removeFromLeft(w));

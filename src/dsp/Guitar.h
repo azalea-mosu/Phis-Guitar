@@ -22,8 +22,9 @@
 namespace phis {
 
 struct GuitarParams {
-    float sustainT60 = 12.0f;     // 6 弦開放の基音の減衰時間 [秒]
-    float damping = 0.8f;        // 0..1 高域の減衰の速さ（古い弦ほど大きい）
+    // 減衰の初期値は実機（ストラト開放弦、ネック PU で減衰しきるまで）の測定から。
+    float sustainT60 = 40.0f;     // 6 弦開放の基音の減衰時間 [秒]
+    float damping = 0.28f;       // 0..1 高域の減衰の速さ（古い弦ほど大きい。0.28 で 4kHz の T60 ≈ 3 秒）
     float stiffness = 1.0f;      // 非調和性の倍率（1 = 標準的な弦の計算値）
     float pluckPosition = 0.13f; // 1 弦を弾く位置（ブリッジからの距離 / スケール長）。低音弦とフレットで自動補正
     float brightness = 0.5f;
@@ -31,6 +32,14 @@ struct GuitarParams {
     // ---- ピックアップと回路 ----
     StratControls controls;       // セレクター、ボリューム、トーン、ケーブル
     float pickupHeightMm = 2.5f;  // 弦とポールピースの距離
+    // ピックアップごとの出力 [dB]（巻き数・高さの違い）。[ブリッジ, ミドル, ネック]
+    // 実機: 全弦平均の音量はネック基準でミドル -0.8dB、ブリッジ -1.4dB。ブリッジは振幅が小さい場所なので
+    // 同じ感度だと -6dB 以上小さくなる → 実機に合わせてブリッジを上げてある。
+    std::array<float, 3> pickupLevelDb { 4.9f, 0.4f, 0.0f };
+    // 弦ごとの出力 [dB]（ポールピースの高さ、弦の鉄の量）。6 弦 → 1 弦。
+    // 実機の録音では 6 弦 +4dB / 2 弦 -2dB くらいだったが、ピッキングの強さの差も混ざっているので
+    // 初期値はその半分程度にとどめ、つまみで調整できるようにしてある。
+    std::array<float, 6> stringLevelDb { 2.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f };
 
     // ---- 演奏 ----
     float palmMute = 0.0f;           // 0..1
@@ -89,6 +98,7 @@ private:
         std::uint64_t lastNoteOn = 0;
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
         std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
+        float maxPickupRatio = 0.0f;                   // その中で一番ナット寄り（ネック）の値
     };
 
     int chooseString(int midiNote) const;
@@ -133,6 +143,7 @@ private:
     StratCircuit circuit_;
 
     GuitarParams params_;
+    std::array<std::array<float, kNumPickups>, kNumStrings> sensorGain_ {}; // 上の dB を掛け算の倍率にしたもの
     double sampleRate_ = 48000.0;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数

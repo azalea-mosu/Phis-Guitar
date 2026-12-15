@@ -94,6 +94,9 @@ void Guitar::setParams(const GuitarParams& params)
     params_ = params;
     magnetic_.heightMm = params_.pickupHeightMm;
     circuit_.setControls(params_.controls);
+    for (std::size_t s = 0; s < strings_.size(); ++s)
+        for (std::size_t k = 0; k < kNumPickups; ++k) // dB → 倍率: 10^(dB/20)
+            sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k]) / 20.0f);
     const auto decay = decayFrom(params_);
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         strings_[s].setDecay(decay);
@@ -161,12 +164,16 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
     // 位置 x の速度 = (ブリッジへ向かう波) + (ブリッジで反転して戻ってきた波)。
     // 戻ってくる波は 2x/c 秒遅れるので、出力 y と、その (x/L)·周期 サンプル前を引けばよい:
     //     v(x) = y[n] - y[n - (x/L)·P]        （L はフレットで短くなった振動長）
+    //     （実際には全ピックアップの時刻をそろえるため、両方を同じだけ遅らせて読む。render 参照）
     // これは櫛形フィルタで、x/L の整数倍に当たる倍音が打ち消される。
     // 周期 P はベンドで変わるので、比 x/L だけを覚えておき、毎サンプル掛け算する。
     const auto si = static_cast<std::size_t>(stringIndex);
     const double vibratingLength = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0); // mm
-    for (std::size_t k = 0; k < kNumPickups; ++k)
+    state_[si].maxPickupRatio = 0.0f;
+    for (std::size_t k = 0; k < kNumPickups; ++k) {
         state_[si].pickupRatio[k] = static_cast<float>(kPickupDistanceMm[si][k] / vibratingLength);
+        state_[si].maxPickupRatio = std::max(state_[si].maxPickupRatio, state_[si].pickupRatio[k]);
+    }
 }
 
 std::uint32_t Guitar::nextSeed(int stringIndex)
@@ -419,12 +426,19 @@ void Guitar::render(float* out, int numSamples)
             auto& str = strings_[s];
             if (!str.isActive())
                 continue;
-            const float y = str.process();
+            str.process();
             const float period = str.currentPeriod();
+            // ブリッジから x の点の振動 = 「x まで往復する時間 τ」だけ離れた 2 つの波の差。
+            // 単純に y[n] - y[n-τ] とすると、ピックアップごとに τ/2 ずつ時間がずれてしまう。
+            // 1 つだけなら聞こえないが、2 つを足すポジション（2 と 4）では打ち消し合うはずの
+            // 倍音が消えなくなる（実機の録音では -25〜-40dB の深い谷になる）。
+            // そこで全ピックアップの「真ん中」を同じ時刻 center にそろえて読む:
+            //   y[n - (center - τ/2)] - y[n - (center + τ/2)]
+            const float center = 2.0f + 0.5f * state_[s].maxPickupRatio * period;
             for (std::size_t k = 0; k < kNumPickups; ++k) {
-                const float delay = std::max(2.0f, state_[s].pickupRatio[k] * period);
-                const float velocity = y - str.tap(delay) + str.directVelocity();
-                emf[k] += sensors_[s][k].process(velocity, magnetic_);
+                const float half = 0.5f * state_[s].pickupRatio[k] * period;
+                const float velocity = str.tap(center - half) - str.tap(center + half) + str.directVelocity();
+                emf[k] += sensorGain_[s][k] * sensors_[s][k].process(velocity, magnetic_);
             }
         }
         for (float& e : emf)

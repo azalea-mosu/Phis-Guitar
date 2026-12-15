@@ -107,7 +107,7 @@ private:
         LossFilter loss;
         // 損失フィルタの係数は目標値へ約 2ms かけて近づける。
         // 1 サンプルで切り替えると弦の振幅が段差状に変わり、「プチッ」というクリックになる。
-        float lossTargetB = 1.0f, lossTargetA = 0.0f;
+        LossFilter::Coefficients lossTarget { 1.0, 0.0, 0.0 };
         float coefSmooth = 0.01f;
         // 弦に軽く触れた指・手のひら（櫛形フィルタで表す。touchM = 0 なら触れていない）
         std::size_t touchM = 0;
@@ -124,8 +124,9 @@ private:
             loopDelay += loopDelayStep;
             for (auto& ap : dispersion)
                 x = ap.process(x);
-            loss.b += coefSmooth * (lossTargetB - loss.b);
-            loss.a += coefSmooth * (lossTargetA - loss.a);
+            loss.b0 += coefSmooth * (static_cast<float>(lossTarget.b0) - loss.b0);
+            loss.b1 += coefSmooth * (static_cast<float>(lossTarget.b1) - loss.b1);
+            loss.a += coefSmooth * (static_cast<float>(lossTarget.a) - loss.a);
             x = loss.process(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
                 x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);

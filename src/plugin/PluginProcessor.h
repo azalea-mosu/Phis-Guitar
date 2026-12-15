@@ -90,6 +90,8 @@ private:
     std::atomic<float>* bendRangeParam_ = nullptr;
     std::atomic<float>* legatoParam_ = nullptr;
     std::atomic<float>* stringModeParam_ = nullptr;
+    std::atomic<float>* pickupLevelParam_[3] {};  // ブリッジ, ミドル, ネック
+    std::atomic<float>* stringLevelParam_[6] {};  // 6 弦 → 1 弦
 
     // 音量を急に変えるとプチッと鳴るので、数十 ms かけて滑らかに変える
     juce::SmoothedValue<float> outputGain_;

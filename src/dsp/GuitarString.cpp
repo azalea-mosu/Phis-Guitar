@@ -165,6 +165,7 @@ void GuitarString::Polarization::scaleState(float k)
         ap.x1 *= k;
         ap.y1 *= k;
     }
+    loss.x1 *= k;
     loss.y1 *= k;
 }
 
@@ -211,9 +212,22 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     const double w0 = 2.0 * kPi * f / fs;
 
     // ---- 減衰時間（T60）を決める ----
-    // 高い音ほど短く響く傾向を、6 弦開放 (82.41Hz) を基準にした緩いべき乗で表す
-    double t60Low = decay_.sustainT60 * std::pow(82.41 / f, 0.4) * pol.t60Scale;
-    double t60High = std::min(static_cast<double>(decay_.sustainT60 * decay_.highFreqRatio) * pol.t60Scale, t60Low);
+    // 実機（ストラト開放弦、ネック PU で減衰しきるまで）の測定では、減衰の速さ 1/T60 は
+    // 弦の太さによらず、ほぼ周波数だけで決まっていた:
+    //     1/T60(f) ≈ 1/T_sus + k · f^0.7
+    // そこで「低域の T60（Sustain）」と「4kHz の T60（Damping）」の 2 つからこのカーブを決め、
+    // 基音・中域・4kHz の 3 点でループの減衰フィルタを合わせる。
+    // Sustain = 6 弦開放の基音 (82.41Hz) の T60、Damping から決まる値 = 4kHz の T60。
+    const double fs4k = std::min(4000.0, 0.4 * fs);
+    const double r82 = 1.0 / (decay_.sustainT60 * pol.t60Scale);
+    const double r4k = std::max(r82, 1.0 / (decay_.sustainT60 * decay_.highFreqRatio * pol.t60Scale));
+    const double p82 = std::pow(82.41, 0.7);
+    auto rate = [&](double hz) { // 減衰の速さ 1/T60 [1/秒]
+        return std::max(0.5 * r82, r82 + (r4k - r82) * (std::pow(hz, 0.7) - p82) / (std::pow(fs4k, 0.7) - p82));
+    };
+    double t60Low = 1.0 / rate(f);   // この弦の基音の T60
+    double t60High = 1.0 / rate(fs4k);
+    bool fixedCurve = false; // ミュート中などは 2 点（低域・高域）だけで決める
 
     // パームミュート: 通常の値とミュート時の値を「対数的に」混ぜる（効き方が自然になる）
     if (palmMute_ > 0.0f) {
@@ -221,29 +235,41 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         t60Low = std::pow(t60Low, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60), m);
         t60High = std::pow(t60High, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60High), m);
         t60High = std::min(t60High, t60Low);
+        fixedCurve = true;
     }
     if (released_ && touchActive_) {
         t60Low = std::min(t60Low, static_cast<double>(kTouchReleaseT60));
         t60High = std::min(t60High, static_cast<double>(kTouchReleaseT60High));
+        fixedCurve = true;
     } else if (released_) {
         t60Low = std::min(t60Low, static_cast<double>(kReleaseT60));
         t60High = std::min(t60High, static_cast<double>(kReleaseT60High));
+        fixedCurve = true;
     }
 
     // 高域側の基準周波数（4kHz、ただし基音より十分上かつナイキスト未満）
-    double w1 = 2.0 * kPi * std::min(4000.0, 0.4 * fs) / fs;
+    double w1 = 2.0 * kPi * fs4k / fs;
     if (w1 < 1.5 * w0)
         w1 = std::min(2.0 * w0, 0.9 * kPi);
 
     // T60 秒で -60dB → 1 周 (1/f 秒) あたりの倍率は 10^(-3 / (f·T60))
-    const double g0 = std::pow(10.0, -3.0 / (f * t60Low));
-    const double g1 = std::pow(10.0, -3.0 / (f * t60High));
-    const auto c = LossFilter::design(w0, g0, w1, g1);
-    pol.lossTargetB = static_cast<float>(c.b);
-    pol.lossTargetA = static_cast<float>(c.a);
+    auto perPeriod = [&](double t60) { return std::pow(10.0, -3.0 / (f * t60)); };
+    LossFilter::Coefficients c;
+    const double fw1 = w1 * fs / (2.0 * kPi);
+    if (fixedCurve || fw1 <= 2.0 * f) {
+        c = LossFilter::design2(w0, perPeriod(t60Low), w1, perPeriod(t60High));
+    } else {
+        // 基音・中間（対数で真ん中）・4kHz の 3 点で、上の rate() のカーブに合わせる
+        const double fMid = std::sqrt(f * fw1);
+        const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
+        const double g[3] { perPeriod(1.0 / rate(f)), perPeriod(1.0 / rate(fMid)), perPeriod(1.0 / rate(fw1)) };
+        c = LossFilter::design(w, g);
+    }
+    pol.lossTarget = c;
     if (immediate) { // 新しい音を弾いたとき（フレットが変わったとき）は、すぐに切り替える
-        pol.loss.b = pol.lossTargetB;
-        pol.loss.a = pol.lossTargetA;
+        pol.loss.b0 = static_cast<float>(c.b0);
+        pol.loss.b1 = static_cast<float>(c.b1);
+        pol.loss.a = static_cast<float>(c.a);
     }
 }
 
@@ -262,7 +288,7 @@ void GuitarString::updatePitch(bool immediate)
         const double w = 2.0 * kPi * f / fs;
         // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
         const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
-                                 + LossFilter::phaseDelay(pol.lossTargetA, w);
+                                 + LossFilter::phaseDelay(pol.lossTarget, w);
         const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
         if (immediate) {
             pol.loopDelay = target;

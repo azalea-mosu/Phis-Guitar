@@ -11,6 +11,7 @@
 // ω (オメガ) は角周波数 = 2π f / fs [rad/サンプル]。0 〜 π (ナイキスト) の範囲。
 // ============================================================================
 
+#include <algorithm> // std::max, std::swap
 #include <cmath>
 
 namespace phis {
@@ -58,41 +59,85 @@ struct FirstOrderAllpass {
 // 1 周ごとに掛かる減衰。a で「高域ほどよけいに減る度合い」、b で全体量を決める。
 // ----------------------------------------------------------------------------
 struct LossFilter {
-    float b = 1.0f;
+    // 1 次の IIR（極 1 つ + 零点 1 つ）:  H(z) = (b0 + b1·z⁻¹) / (1 + a·z⁻¹)
+    // 零点を足したことで「低域・中域・高域」の 3 点の減衰を同時に合わせられる。
+    float b0 = 1.0f;
+    float b1 = 0.0f;
     float a = 0.0f;
+    float x1 = 0.0f;
     float y1 = 0.0f;
 
     float process(float x)
     {
-        const float y = b * x - a * y1;
+        const float y = b0 * x + b1 * x1 - a * y1;
+        x1 = x;
         y1 = y;
         return y;
     }
 
-    void reset() { y1 = 0.0f; }
-
-    static double phaseDelay(double a, double w)
-    {
-        return -std::atan2(a * std::sin(w), 1.0 + a * std::cos(w)) / w;
-    }
-
-    static double magnitude(double b, double a, double w)
-    {
-        return b / std::sqrt(1.0 + 2.0 * a * std::cos(w) + a * a);
-    }
+    void reset() { x1 = y1 = 0.0f; }
 
     struct Coefficients {
-        double b;
+        double b0;
+        double b1;
         double a;
     };
 
-    // 「角周波数 w0 で 1 周あたり g0 倍、w1 で g1 倍」になる係数を求める。
+    // 位相遅れ [サンプル]（ループの長さからこの分を差し引いて音程を合わせる）
+    static double phaseDelay(const Coefficients& c, double w)
+    {
+        const double sn = std::sin(w), cs = std::cos(w);
+        const double num = std::atan2(-c.b1 * sn, c.b0 + c.b1 * cs);
+        const double den = std::atan2(-c.a * sn, 1.0 + c.a * cs);
+        return -(num - den) / w;
+    }
+
+    static double magnitude(const Coefficients& c, double w)
+    {
+        const double cs = std::cos(w);
+        return std::sqrt((c.b0 * c.b0 + c.b1 * c.b1 + 2.0 * c.b0 * c.b1 * cs) / (1.0 + c.a * c.a + 2.0 * c.a * cs));
+    }
+
+    // 3 つの角周波数 w[i] で、1 周あたりの倍率がちょうど g[i] になる係数を求める。
     //
-    // |H(w)|² = b² / (1 + 2a·cos w + a²) なので、比 r = g1/g0 について
-    //   (1 + 2a·c0 + a²) = r² (1 + 2a·c1 + a²)     (c0 = cos w0, c1 = cos w1)
-    // → (1-r²)a² + 2(c0 - r²c1)a + (1-r²) = 0  という a の 2 次方程式になる。
-    // 2 つの解の積は 1 なので、片方は (-1, 0) に入る。それを採用する。
-    static Coefficients design(double w0, double g0, double w1, double g1)
+    // x = cos w とおくと  |H|² = (b0² + b1² + 2·b0·b1·x) / (1 + a² + 2a·x)
+    // は「x の 1 次式 ÷ x の 1 次式」の形 = (P + Q·x) / (1 + S·x) と書ける。
+    // 3 点で |H|² = M とおくと  P + Q·x − S·x·M = M  という P, Q, S の連立 1 次方程式になる。
+    // 解いたあと、分母・分子をそれぞれ「(1 + c·z⁻¹) の絶対値の二乗」の形に戻して係数を得る。
+    static Coefficients design(const double (&w)[3], const double (&g)[3])
+    {
+        double A[3][4];
+        for (int i = 0; i < 3; ++i) {
+            const double x = std::cos(w[i]), M = g[i] * g[i];
+            A[i][0] = 1.0; A[i][1] = x; A[i][2] = -x * M; A[i][3] = M;
+        }
+        // ガウスの消去法（3×3 なので素直に）
+        for (int c = 0; c < 3; ++c) {
+            int piv = c;
+            for (int r = c + 1; r < 3; ++r)
+                if (std::fabs(A[r][c]) > std::fabs(A[piv][c])) piv = r;
+            for (int k = 0; k < 4; ++k) std::swap(A[c][k], A[piv][k]);
+            if (std::fabs(A[c][c]) < 1e-300) return design2(w[0], g[0], w[2], g[2]);
+            for (int r = 0; r < 3; ++r) {
+                if (r == c) continue;
+                const double f = A[r][c] / A[c][c];
+                for (int k = c; k < 4; ++k) A[r][k] -= f * A[c][k];
+            }
+        }
+        const double P = A[0][3] / A[0][0], Q = A[1][3] / A[1][1], S = A[2][3] / A[2][2];
+        // 実現できない形（分母・分子が負になる）なら、2 点だけ合わせる従来の設計に戻る
+        if (!(std::fabs(S) < 0.9999) || !(P > std::fabs(Q)))
+            return design2(w[0], g[0], w[2], g[2]);
+        // 2c / (1 + c²) = k  →  c = k / (1 + √(1 − k²))   （|c| < 1 の方 = 安定・最小位相）
+        auto root = [](double k) { return k / (1.0 + std::sqrt(std::max(0.0, 1.0 - k * k))); };
+        const double a = root(S);
+        const double bz = root(Q / P);
+        const double gain = std::sqrt(P * (1.0 + a * a) / (1.0 + bz * bz));
+        return limit({ gain, gain * bz, a });
+    }
+
+    // 2 点だけ合わせる（零点なし）。w0 で g0 倍、w1 で g1 倍。
+    static Coefficients design2(double w0, double g0, double w1, double g1)
     {
         double a = 0.0;
         const double r = g1 / g0;
@@ -105,14 +150,20 @@ struct LossFilter {
                 a = (-B + std::sqrt(disc)) / (2.0 * A);
             a = std::fmax(a, -0.999);
         }
-        double b = g0 * std::sqrt(1.0 + 2.0 * a * std::cos(w0) + a * a);
+        const double b = g0 * std::sqrt(1.0 + 2.0 * a * std::cos(w0) + a * a);
+        return limit({ b, 0.0, a });
+    }
 
-        // 安定性の保険: どの周波数でも 1 周の利得が 1 未満であること。
-        // a <= 0 のとき |H| は直流 (w=0) で最大で、その値は b / (1 + a)。
-        const double dcGain = b / (1.0 + a);
-        if (dcGain > 0.99999)
-            b *= 0.99999 / dcGain;
-        return { b, a };
+    // 安定性の保険: どの周波数でも 1 周の利得が 1 未満であること。
+    // |H|² は cos w の単調な関数なので、両端（直流とナイキスト）だけ調べればよい。
+    static Coefficients limit(Coefficients c)
+    {
+        const double peak = std::max(magnitude(c, 0.0), magnitude(c, 3.14159265358979));
+        if (peak > 0.99999) {
+            c.b0 *= 0.99999 / peak;
+            c.b1 *= 0.99999 / peak;
+        }
+        return c;
     }
 };
 

@@ -33,6 +33,7 @@ private:
 
     PhisGuitarProcessor& processor_;
     std::array<Knob, 16> knobs_;
+    std::array<Knob, 9> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力
 
     // ピックアップセレクター（5 択）はドロップダウンで
     juce::ComboBox selector_;
