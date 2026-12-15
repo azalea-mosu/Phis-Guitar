@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(PhisGuitar VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# 静的ライブラリをプラグイン（DLL）に組み込むので位置独立コードにしておく
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(PHIS_BUILD_PLUGIN "Build the VST3 / Standalone plugin (downloads JUCE)" ON)
+
+# ----------------------------------------------------------------------------
+# DSP コア: JUCE に依存しない純粋な C++。プラグインとツールの両方から使う。
+# ----------------------------------------------------------------------------
+add_library(phis_dsp STATIC
+    src/dsp/GuitarString.cpp
+    src/dsp/Guitar.cpp
+)
+target_include_directories(phis_dsp PUBLIC src)
+
+if(MSVC)
+    target_compile_options(phis_dsp PRIVATE /W4)
+else()
+    target_compile_options(phis_dsp PRIVATE -Wall -Wextra)
+endif()
+
+# ----------------------------------------------------------------------------
+# オフラインで WAV を書き出す確認用ツール
+# ----------------------------------------------------------------------------
+add_executable(phis_render tools/render_demo.cpp)
+target_link_libraries(phis_render PRIVATE phis_dsp)
+
+# ----------------------------------------------------------------------------
+# プラグイン本体（JUCE を GitHub から自動取得）
+# ----------------------------------------------------------------------------
+if(PHIS_BUILD_PLUGIN)
+    include(FetchContent)
+    FetchContent_Declare(juce
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG 8.0.9
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(juce)
+
+    juce_add_plugin(PhisGuitar
+        COMPANY_NAME "Phis"
+        PRODUCT_NAME "Phis Guitar"
+        PLUGIN_MANUFACTURER_CODE Phis   # 4 文字。大文字を 1 文字以上含める
+        PLUGIN_CODE PgSt                # 4 文字。プラグインごとに固有
+        FORMATS VST3 Standalone
+        IS_SYNTH TRUE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT FALSE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        VST3_CATEGORIES Instrument
+        COPY_PLUGIN_AFTER_BUILD FALSE
+    )
+
+    target_sources(PhisGuitar PRIVATE
+        src/plugin/PluginProcessor.cpp
+        src/plugin/PluginEditor.cpp
+    )
+
+    target_compile_definitions(PhisGuitar PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+    )
+
+    target_link_libraries(PhisGuitar
+        PRIVATE
+            phis_dsp
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags
+    )
+endif()

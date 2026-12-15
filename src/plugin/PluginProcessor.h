@@ -1,0 +1,84 @@
+#pragma once
+// ============================================================================
+// PluginProcessor: DAW (Cubase) と DSP をつなぐ「アダプタ」
+//
+// ここには音作りのロジックを置かない。やることは
+//   - パラメータの定義と保存/復元
+//   - MIDI を受け取って phis::Guitar に渡す
+//   - phis::Guitar の出力をホストのバッファにコピー
+// だけ。音のロジックは src/dsp/ に閉じ込めておく。
+// ============================================================================
+
+#include "dsp/Guitar.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+
+#include <atomic>
+#include <vector>
+
+// juce::AudioProcessor を「継承」して、決められた関数を override（上書き）する。
+// ホストはこれらの関数を呼んでプラグインを動かす。
+class PhisGuitarProcessor final : public juce::AudioProcessor {
+public:
+    PhisGuitarProcessor();
+    ~PhisGuitarProcessor() override = default;
+
+    // ---- 再生前の準備 / 後始末 ----
+    void prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) override;
+    void releaseResources() override { }
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+
+    // ---- オーディオ処理の本体（オーディオスレッドから呼ばれる） ----
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock; // double 版はそのまま使う宣言（警告除け）
+
+    // ---- エディタ（GUI） ----
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    // ---- プラグインの基本情報 ----
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    // ---- プリセット（今は使わないので最小限） ----
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override { }
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override { }
+
+    // ---- プロジェクト保存時の状態保存 / 復元 ----
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    // パラメータ一式。GUI からも参照するので public に置く。
+    juce::AudioProcessorValueTreeState apvts;
+
+    // 画面上の鍵盤の状態。GUI スレッドで押された鍵を processBlock で MIDI に変換する。
+    juce::MidiKeyboardState keyboardState;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void handleMidi(const juce::MidiMessage& m);
+    void renderRange(juce::AudioBuffer<float>& buffer, int start, int end);
+
+    phis::Guitar guitar_;
+    std::vector<float> mono_; // phis::Guitar の出力を一旦受ける作業領域
+
+    // パラメータの現在値へのポインタ。std::atomic は複数スレッドから
+    // 安全に読み書きできる変数（GUI スレッドが書き、オーディオスレッドが読む）。
+    std::atomic<float>* sustainParam_ = nullptr;
+    std::atomic<float>* pluckPosParam_ = nullptr;
+    std::atomic<float>* brightnessParam_ = nullptr;
+    std::atomic<float>* outputParam_ = nullptr;
+
+    // 音量を急に変えるとプチッと鳴るので、数十 ms かけて滑らかに変える
+    juce::SmoothedValue<float> outputGain_;
+
+    // JUCE のマクロ: このクラスのコピーを禁止し、メモリリーク検出を有効にする
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarProcessor)
+};

@@ -1,0 +1,35 @@
+#pragma once
+// ============================================================================
+// PluginEditor: 仮の GUI。つまみ 4 つと画面鍵盤（スタンドアロンでの試奏用）。
+// 見た目は後回し。今は「音を確かめられること」が目的。
+// ============================================================================
+
+#include "PluginProcessor.h"
+
+#include <array>
+#include <memory>
+
+class PhisGuitarEditor final : public juce::AudioProcessorEditor {
+public:
+    explicit PhisGuitarEditor(PhisGuitarProcessor&);
+    ~PhisGuitarEditor() override = default;
+
+    void paint(juce::Graphics&) override;
+    void resized() override;
+
+private:
+    // つまみ 1 個分の部品をまとめた構造体
+    struct Knob {
+        juce::Slider slider;
+        juce::Label label;
+        // Attachment がスライダーとパラメータを双方向に同期してくれる。
+        // unique_ptr: 所有者が 1 人だけのポインタ。スコープを抜けると自動で delete される。
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+
+    PhisGuitarProcessor& processor_;
+    std::array<Knob, 4> knobs_;
+    juce::MidiKeyboardComponent keyboard_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)
+};
