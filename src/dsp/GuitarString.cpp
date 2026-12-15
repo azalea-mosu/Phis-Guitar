@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 
 namespace phis {
 
@@ -49,8 +50,7 @@ constexpr float kTouchReleaseT60 = 0.5f;  // 触れている間のループ全�
 constexpr float kTouchReleaseT60High = 0.15f;
 
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
-constexpr float kPickCutoffBaseHz = 330.0f;
-constexpr float kPickSnapHz = 1000.0f; // ピックの「はじき」で倍音が平らになり始める周波数（実機の開放弦から）
+constexpr float kPickCutoffBaseHz = 1500.0f;
 
 float nextNoise(std::uint32_t& state)
 {
@@ -161,6 +161,7 @@ void GuitarString::Polarization::resetState()
         ap.reset();
     loss.reset();
     modeShift.reset();
+    hfX1 = hfX2 = 0.0f;
 }
 
 void GuitarString::Polarization::scaleState(float k)
@@ -176,6 +177,8 @@ void GuitarString::Polarization::scaleState(float k)
     loss.y1 *= k;
     modeShift.x1 *= k;
     modeShift.y1 *= k;
+    hfX1 *= k;
+    hfX2 *= k;
 }
 
 void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
@@ -189,7 +192,7 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     }
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
     history_.allocate(maxPeriod + 4);
-    excitation_.assign(maxPeriod, 0.0f);
+    excitation_.assign(maxPeriod + static_cast<std::size_t>(0.01 * sampleRate), 0.0f); // 押す時間（最大 10ms）の分も
     // 実時間処理中に確保しないよう、ここで最大の長さを取っておく
     muteTick_.assign(static_cast<std::size_t>(kMuteTickSec * sampleRate) + 1, 0.0f);
     muteThump_.assign(static_cast<std::size_t>(kMuteThumpSec * sampleRate) + 1, 0.0f);
@@ -234,6 +237,21 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     auto rate = [&](double hz) { // 減衰の速さ 1/T60 [1/秒]
         return std::max(0.5 * r82, r82 + (r4k - r82) * (std::pow(hz, 0.7) - p82) / (std::pow(fs4k, 0.7) - p82));
     };
+
+    // ---- 巻弦の高域: 3 タップ FIR で上乗せ ----
+    // 巻弦（6〜4 弦）は、弾いた直後に測ると 5kHz より上がずっと速く消えていた
+    // （5・4 弦の T60: 5.5kHz 約 1.1 秒、7.7kHz 約 0.6 秒。上のカーブだけだと 2〜3 秒残っていた）。
+    // 以前ネック 6 弦の長い減衰から「2.4kHz より上は 2.5〜3.5 秒」としていたのは、ノイズの床に埋もれた後の値だった。
+    // 1 次の損失フィルタでは 5kHz から急に曲がる形を作れない（無理に合わせると中域まで速く消えた）ので、
+    // 高域だけを削る FIR を別に入れる。1 周あたりの削る量 = 足したい減衰の速さ / 1 秒あたりの周回数。
+    pol.hfH = 0.0f;
+    if (decay_.woundHighLoss > 0.0f) {
+        const double extra = decay_.woundHighLoss * r4k * 3.0; // Damping 標準（4kHz の T60 ≈ 3 秒）で 1 倍
+        const double lossDb = 60.0 * extra / f;                 // 8kHz での 1 周あたりの減衰 [dB]
+        const double w8 = 2.0 * kPi * std::min(8000.0, 0.4 * fs) / fs;
+        const double h = (1.0 - std::pow(10.0, -lossDb / 20.0)) / (2.0 * (1.0 - std::cos(w8)));
+        pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
+    }
     double t60Low = 1.0 / rate(f);   // この弦の基音の T60
     double t60High = 1.0 / rate(fs4k);
     bool fixedCurve = false; // ミュート中などは 2 点（低域・高域）だけで決める
@@ -268,7 +286,9 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     if (fixedCurve || fw1 <= 2.0 * f) {
         c = LossFilter::design2(w0, perPeriod(t60Low), w1, perPeriod(t60High));
     } else {
-        // 基音・中間（対数で真ん中）・4kHz の 3 点で、上の rate() のカーブに合わせる
+        // 基音・中間（対数で真ん中）・4kHz の 3 点で、上の rate() のカーブに合わせる。
+        // 巻弦の FIR の分は差し引かず、上乗せする（差し引こうとすると、このフィルタが高域を持ち上げる形になり、
+        // かえって 1〜2kHz が長く残った）。FIR は 4kHz 以下ではほとんど効かないので、ずれは小さい。
         const double fMid = std::sqrt(f * fw1);
         const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
         const double g[3] { perPeriod(1.0 / rate(f)), perPeriod(1.0 / rate(fMid)), perPeriod(1.0 / rate(fw1)) };
@@ -297,7 +317,8 @@ void GuitarString::updatePitch(bool immediate)
         const double w = 2.0 * kPi * f / fs;
         // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
         const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
-                                 + LossFilter::phaseDelay(pol.lossTarget, w);
+                                 + LossFilter::phaseDelay(pol.lossTarget, w)
+                                 + 1.0; // 巻弦の高域 FIR（左右対称の 3 タップ = ちょうど 1 サンプル）
         const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
         if (immediate) {
             pol.loopDelay = target;
@@ -316,7 +337,7 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediat
     const double period = sampleRate_ / frequencyHz;
     // 分散部に使ってよい遅延: ベンドで最大 3 半音上げても、遅延線（最低 3 サンプル）が残る範囲
     dispersionA_ = static_cast<float>(designDispersion(frequencyHz, inharmonicity, sampleRate_, kDispersionStages,
-                                                       period / kMaxBendUpRatio - 6.0));
+                                                       period / kMaxBendUpRatio - 7.0)); // 残りの 7 = 遅延線の最低 3 + 補間の余裕 + 高域 FIR の 1
     for (auto& pol : pol_) {
         for (auto& ap : pol.dispersion)
             ap.a = dispersionA_;
@@ -328,32 +349,45 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediat
 void GuitarString::buildExcitation(float period, const PluckParams& p)
 {
     const auto fs = static_cast<float>(sampleRate_);
-    excitationLength_ = std::min(static_cast<std::size_t>(period + 0.5f), excitation_.size());
+
+    // ---- ピックが弦を押す力 F(t) から、弦に入る速度の波を作る ----
+    // 弦の 1 点を力 F で押すと、その点から両側へ速度 F/(2Z) の波が出る（Z は弦のインピーダンス）。
+    // ブリッジ側へ出た波は反転して戻り、M = 位置 × 周期 だけ遅れてもう一方の波を追いかける。
+    // ループ 1 本のモデルでは、この 2 つをまとめて  e(t) = F(t) - F(t - M)  として入れる。
+    //
+    // 実機の波形を拡大すると、音が出る直前の約 1.5ms、ピックが弦を押してじわっと立ち上がり、
+    // ピックの縁から外れた瞬間に鋭く折り返していた。
+    //   - 力はだんだん強くなり（押すほど弦が反発する）、外れた瞬間に一気に 0 になる
+    //   - 押している時間は 6 弦の 1 周期（12ms）よりずっと短い。そのため離した瞬間の弦は
+    //     きれいな三角形になっておらず、最初の 10ms ほどはまだ音が育ちきっていない（実機もそうだった）
+    //   - 「一気に 0」の角が高域を作る。以前は「三角形から一瞬で離す」矩形に、別にインパルスを足して
+    //     高域を補っていたが、それが鋭すぎる針（と、その反射）になっていた
+    // pushSec = 0 は「ゆっくり押してから離す」（= きれいな三角形から離す、矩形の励振）。
+    const float position = std::clamp(p.pluckPosition * (1.0f + 0.04f * nextNoise(rng_)), 0.02f, 0.5f);
+    const auto M = std::max<std::size_t>(1, static_cast<std::size_t>(position * period + 0.5f));
+    const float pushSec = p.pushSec * (1.0f + 0.25f * nextNoise(rng_)); // 毎回少しばらつく
+    const auto push = static_cast<std::size_t>(std::max(0.0f, pushSec * fs));
+    const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
+    const std::size_t pre = push; // 押し始めから離すまで
+    // ゆっくり押した場合は以前と同じく 1 周期分（その中で平均を引く）
+    excitationLength_ = std::min(push > 0 ? pre + M + tail : static_cast<std::size_t>(period + 0.5f), excitation_.size());
     const std::size_t len = excitationLength_;
 
-    // ---- 理想的なピッキング = 長さ M の矩形パルス ----
-    // 弦を三角形に引っ張って離すと、弦の「速度」の波は幅 M (= 位置 × 周期) の
-    // 矩形になる。その n 倍音の大きさは sin(nπβ)/n で、
-    //   - 1/n   : 高い倍音ほど弱い（自然なはじき音）
-    //   - sin項 : 弾いた位置を節にもつ倍音が消える（ブリッジ寄りほど硬い音）
-    // が同時に表現される。平均を引いて直流をなくす（実際の弦の速度の平均は 0）。
-    // 人間は毎回同じ場所を弾けない: ピックの当たる位置を ±4% ほどばらつかせる。
-    // 位置で決まる倍音の谷（櫛形）が毎回少しずれて、機械的な音色の繰り返しが減る。
-    const float position = std::clamp(p.pluckPosition * (1.0f + 0.04f * nextNoise(rng_)), 0.02f, 0.5f);
-    const auto M = std::clamp(static_cast<std::size_t>(position * period + 0.5f),
-                              std::size_t { 1 }, len - 1);
-    for (std::size_t i = 0; i < len; ++i)
-        excitation_[i] = (i < M ? 1.0f : 0.0f) + 0.02f * nextNoise(rng_); // ごくわずかな擦れ
-
-    // ---- ピックが弦から外れる瞬間の「はじき」 ----
-    // 矩形だけだと倍音は 1/n で減り続けるが、実機の開放弦（弾いた直後 0〜0.3 秒）は
-    // 1kHz より上が 5〜15dB 強かった。弦がピックの縁から外れる瞬間は一気に速度が変わるので、
-    // 速度の波に細いインパルスが加わる。インパルスの倍音は平らなので、
-    // ある周波数（kPickSnapHz）から上は 1/n で減らずに平らになる。
-    // 面積 A のインパルスと高さ 1 の矩形の n 倍音が等しくなる周波数が f_c のとき  A = fs / (π f_c)。
-    const float snapArea = fs / (static_cast<float>(kPi) * kPickSnapHz);
-    excitation_[0] += snapArea;
-
+    // 力の形: 押し始め 0 → 離す直前 1（加速しながら強くなる）→ 離すと 0
+    auto force = [&](std::ptrdiff_t n) -> float {
+        if (n < 0 || n >= static_cast<std::ptrdiff_t>(pre))
+            return 0.0f;
+        const float u = static_cast<float>(n + 1) / static_cast<float>(push);
+        return u * u;
+    };
+    for (std::size_t i = 0; i < len; ++i) {
+        const auto n = static_cast<std::ptrdiff_t>(i);
+        // 符号: 実機の録音（ダウンピッキング）と波形の向きがそろうように、押す向きを決めてある
+        excitation_[i] = force(n) - force(n - static_cast<std::ptrdiff_t>(M));
+        if (push == 0) // 三角形で静止していた弦を離す: 離す前の分は無く、離した後の矩形だけ
+            excitation_[i] = i < M ? -1.0f : 0.0f;
+        excitation_[i] += 0.02f * nextNoise(rng_); // ごくわずかな擦れ
+    }
     float mean = 0.0f; // 直流をなくす（実際の弦の速度の平均は 0）
     for (std::size_t i = 0; i < len; ++i)
         mean += excitation_[i];
@@ -362,8 +396,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         excitation_[i] -= mean;
 
     // ---- ピックの硬さ: 1 次ローパスを 2 回（-12dB/oct） ----
-    // 遮断周波数は 330Hz 〜 10.6kHz（5 オクターブ）。標準（Brightness 0.5、ベロシティ 0.75）で約 2.6kHz。
-    // 実機の DI 録音と比べて合わせた値（docs/learning/05-matching-reference.md）。
+    // 遮断周波数は 1.5kHz から 5 オクターブ（ナイキストの手前で頭打ち）。標準（Brightness 0.5、ベロシティ 0.75）で約 12kHz。
+    // 以前は 330Hz 始まり（標準 2.6kHz）だったが、それは「三角形から一瞬で離す」励振の高域が強すぎたのを
+    // 丸めていたため。ピックが押す力から作るようにした後、実機の弾いた直後 40ms の高域に合わせて上げた。
     // 弦がピックの縁を滑って離れるまでの時間が、理想的な「瞬間に離す」より高域を丸める。
     const float tone = std::clamp(0.6f * p.brightness + 0.4f * p.velocity, 0.0f, 1.0f);
     const float cutoff = std::min(kPickCutoffBaseHz * std::pow(2.0f, tone * 5.0f), 0.45f * fs);
@@ -375,14 +410,24 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         excitation_[i] = lp2;
     }
 
-    // ---- 音量: 実効値 (RMS) を揃えてからベロシティを掛ける ----
-    float sumSq = 1e-12f;
-    for (std::size_t i = 0; i < len; ++i)
-        sumSq += excitation_[i] * excitation_[i];
-    const float rms = std::sqrt(sumSq / static_cast<float>(len));
-    const float gain = 0.35f * std::pow(p.velocity, 1.5f) / rms;
-    for (std::size_t i = 0; i < len; ++i)
-        excitation_[i] *= gain;
+    // ---- 音量 ----
+    // 基音の成分を「ゆっくり押して離す（矩形）」に近づける。
+    // 力の大きさのままだと、押す時間が周期より短い低音弦ほど基音が弱くなり、弦ごとの音量
+    // （実機に合わせてあった）が 6 弦 -2.5dB、1 弦 +2.4dB とずれた。変わるのは高域とアタックの形だけにする。
+    {
+        std::complex<double> x1 {};
+        for (std::size_t i = 0; i < len; ++i)
+            x1 += static_cast<double>(excitation_[i]) * std::polar(1.0, -2.0 * kPi * static_cast<double>(i) / period);
+        const double rect = std::abs(std::sin(kPi * static_cast<double>(M) / period) / std::sin(kPi / period));
+        // ただし完全にそろえると、短く押した低音弦（基音が 1/10 ほどしかない）を 10 倍にすることになり、
+        // 高域まで大きくなりすぎた（張力変化も +50 セント）。そこで「力の大きさのまま」と「基音をそろえる」の
+        // 中間（比の 0.45 乗）にした。弦ごとの音量は以前とほぼ同じになる。
+        const auto norm = static_cast<float>(std::pow(rect / std::max(std::abs(x1), 1e-9), 0.45));
+        // 0.35 / √(β(1-β)) は、以前の「実効値をそろえる」方式での矩形の音量に合わせる係数
+        const float gain = norm * 0.35f * std::pow(p.velocity, 1.5f) / std::sqrt(position * (1.0f - position));
+        for (std::size_t i = 0; i < len; ++i)
+            excitation_[i] *= gain;
+    }
 }
 
 void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckParams& p, std::uint32_t seed)
@@ -459,6 +504,7 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     p.velocity = std::clamp(strength, 0.0f, 1.0f);
     p.pluckPosition = 0.06f;
     p.brightness = 0.35f;
+    p.pushSec = 0.0f; // 指はピックのように弾かず、押さえたまま弦を動かす
     buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
     excitationPos_ = 0;
     envelope_ = std::max(envelope_, 0.5f);

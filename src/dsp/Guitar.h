@@ -35,7 +35,8 @@ struct GuitarParams {
     // ピックアップごとの出力 [dB]（巻き数・高さの違い）。[ブリッジ, ミドル, ネック]
     // 実機: 全弦平均の音量はネック基準でミドル -0.8dB、ブリッジ -1.4dB。ブリッジは振幅が小さい場所なので
     // 同じ感度だと -6dB 以上小さくなる → 実機に合わせてブリッジを上げてある。
-    std::array<float, 3> pickupLevelDb { 4.9f, 0.4f, 0.0f };
+    // （ピックが押す力から励振を作るようにして高域が増えた分、ブリッジとミドルを 1.5dB ほど下げた）
+    std::array<float, 3> pickupLevelDb { 3.3f, -1.0f, 0.0f };
     // 弦ごとの出力 [dB]（ポールピースの高さ、弦の鉄の量）。6 弦 → 1 弦。
     // 実機の録音では 6 弦 +4dB / 2 弦 -2dB くらいだったが、ピッキングの強さの差も混ざっているので
     // 初期値はその半分程度にとどめ、つまみで調整できるようにしてある。
@@ -117,6 +118,7 @@ private:
         float impactAmp = 0.0f;                        // 衝突音（減衰するノイズ）の今の大きさ
         std::uint32_t impactRng = 1;
         float impactHp = 0.0f;                         // 衝突音の低域を削るハイパスの状態
+        float impactLp1 = 0.0f, impactLp2 = 0.0f;      // 衝突音の高域を削るローパス（2 段）の状態
     };
 
     int chooseString(int midiNote) const;
@@ -168,7 +170,8 @@ private:
     float contactSmooth_ = 0.1f;
     float contactEnvRelease_ = 0.999f;
     float buzzRelease_ = 0.9999f;
-    float impactHpCoef_ = 0.07f; // 上の dB を掛け算の倍率にしたもの
+    float impactHpCoef_ = 0.07f;
+    float impactLpCoef_ = 0.4f;
     double sampleRate_ = 48000.0;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数

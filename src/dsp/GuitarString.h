@@ -33,6 +33,7 @@ struct PluckParams {
     float velocity = 0.8f;       // 0..1 (MIDI ベロシティ / 127)
     float pluckPosition = 0.13f; // ブリッジからの距離 / 弦長 (0..0.5)
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
+    float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
 };
 
 // ノートオフで指が弦に触れたまま浮くときの情報（ハーモニクスが残る）
@@ -47,6 +48,9 @@ struct ReleaseTouch {
 struct DecayParams {
     float sustainT60 = 12.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
     float highFreqRatio = 0.042f; // 4kHz 付近の T60 = sustainT60 × この比
+    // 巻弦の高域の追加の減衰（0 = プレーン弦）。巻線どうしの摩擦で高域が速く消える。
+    // 8kHz での減衰の速さ 1/T60 [1/秒] に足す量（Damping が標準 0.28 のとき。Damping に比例して変わる）
+    float woundHighLoss = 0.0f;
 };
 
 class GuitarString {
@@ -119,6 +123,11 @@ private:
         FirstOrderAllpass modeShift;
         bool useModeShift = false;
 
+        // 巻弦の高域だけを削る 3 タップの FIR  y = h·x[n] + (1-2h)·x[n-1] + h·x[n-2]。
+        // 左右対称なので位相が直線（どの周波数も 1 サンプル遅れ）で、音程の計算が簡単。
+        // 削る量は 2h(1 - cos ω) で、周波数の 2 乗くらいで増える（4kHz 以下ではほとんど効かない）。
+        float hfH = 0.0f, hfX1 = 0.0f, hfX2 = 0.0f;
+
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
 
@@ -134,6 +143,12 @@ private:
             loss.b1 += coefSmooth * (static_cast<float>(lossTarget.b1) - loss.b1);
             loss.a += coefSmooth * (static_cast<float>(lossTarget.a) - loss.a);
             x = loss.process(x);
+            {
+                const float y = hfH * (x + hfX2) + (1.0f - 2.0f * hfH) * hfX1;
+                hfX2 = hfX1;
+                hfX1 = x;
+                x = y;
+            }
             if (useModeShift)
                 x = -modeShift.process(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる

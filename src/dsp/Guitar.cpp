@@ -22,9 +22,13 @@ constexpr float kContactRatio = 0.45f;
 // 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
 // 弦のループに戻すと、衝突音で弦がさらに揺れて次の衝突を呼び、暴走したので外に出している。
 // （そのため弦の振動そのものは変わらない。フレットで振幅が頭打ちになる効果は入っていない）
-constexpr float kImpactGain = 0.3f;
+// 巻弦の高域の追加の減衰（8kHz での 1/T60 に足す量）。6 弦 → 4 弦。
+// 実機の 5 弦（5.5kHz で T60 約 1.1 秒、7.7kHz で約 0.6 秒）に合わせた。4 弦は巻線が細く、ずっと少なかった。
+// 6 弦は録音のビビりの音で測れなかったので 5 弦と同じにしてある。
+constexpr float kWoundHighLoss[3] = { 1.2f, 1.2f, 0.5f };
+constexpr float kImpactGain = 0.5f; // 衝突音の高域を削った（4kHz 以上）後に、実機の「もや」の濃さに合わせた値
 constexpr float kImpactDecaySec = 0.001f;
-constexpr float kBuzzReleaseSec = 0.8f; // 当たりが弱まっていく時定数
+constexpr float kBuzzReleaseSec = 0.5f; // 当たりが弱まっていく時定数
 // 変位の換算: 6 弦開放を最強で弾いたとき、ネック位置での振幅が約 0.8mm になるよう合わせた値
 // （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
 constexpr float kMmPerUnitAt48k = 0.0115f;
@@ -81,6 +85,7 @@ void Guitar::prepare(double sampleRate)
     contactEnvRelease_ = static_cast<float>(std::exp(-1.0 / (0.030 * sampleRate)));
     buzzRelease_ = static_cast<float>(std::exp(-1.0 / (kBuzzReleaseSec * sampleRate)));
     impactHpCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 500.0 / sampleRate));
+    impactLpCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 4000.0 / sampleRate));
     for (int n = 0; n < kHumHarmonics; ++n) {
         humHarmonicGain_[n] = std::pow(10.0f, kHumHarmonicDb[n] / 20.0f);
         humHarmonicCos_[n] = std::cos(kHumHarmonicPhase[n]);
@@ -143,8 +148,10 @@ void Guitar::setParams(const GuitarParams& params)
     for (std::size_t s = 0; s < strings_.size(); ++s)
         for (std::size_t k = 0; k < kNumPickups; ++k) // dB → 倍率: 10^(dB/20)
             sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k]) / 20.0f);
-    const auto decay = decayFrom(params_);
+    auto decay = decayFrom(params_);
     for (std::size_t s = 0; s < strings_.size(); ++s) {
+        // 6〜4 弦は巻弦（.046 / .036 / .026）、3〜1 弦はプレーン弦
+        decay.woundHighLoss = s < 3 ? kWoundHighLoss[s] : 0.0f;
         strings_[s].setDecay(decay);
         strings_[s].setPalmMute(params_.palmMute);
         strings_[s].setTensionModulation(
@@ -536,7 +543,7 @@ void Guitar::render(float* out, int numSamples)
                 float level = 0.0f;
                 for (const float k : { 0.8f, 0.93f, 1.07f, 1.2f })
                     level += 0.25f * std::sqrt(std::max(0.0f, A * A - k * k * c * c));
-                // 当たりの強さは上がるときはすぐ、下がるときは約 0.8 秒かけてゆっくり。
+                // 当たりの強さは上がるときはすぐ、下がるときは約 0.5 秒かけてゆっくり。
                 // うなりで振れ幅が一瞬下がるたびに止まると、実機よりずっと急に消えてしまう。
                 st.buzzLevelMm = std::max(level, st.buzzLevelMm * buzzRelease_);
                 level = st.buzzLevelMm;
@@ -553,7 +560,11 @@ void Guitar::render(float* out, int numSamples)
                     st.impactRng = st.impactRng * 1664525u + 1013904223u; // 簡単な乱数
                     const float noise = st.impactAmp * static_cast<float>(static_cast<std::int32_t>(st.impactRng)) * (1.0f / 2147483648.0f);
                     st.impactHp += impactHpCoef_ * (noise - st.impactHp); // 低域（500Hz 以下）を取り除く
-                    buzz = noise - st.impactHp;
+                    // 高域（約 4kHz 以上）も削る。実機の「もや」は 1〜5kHz にあり、6kHz より上には無かった
+                    // （白色ノイズのままだと 16kHz まで縦じまが出て、シャリシャリした音になった）
+                    st.impactLp1 += impactLpCoef_ * ((noise - st.impactHp) - st.impactLp1);
+                    st.impactLp2 += impactLpCoef_ * (st.impactLp1 - st.impactLp2);
+                    buzz = st.impactLp2;
                     st.impactAmp *= impactDecay_;
                 }
             }
