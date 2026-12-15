@@ -22,6 +22,7 @@ struct Event {
     double time; // 秒
     int note;
     float velocity; // 0 ならノートオフ
+    int selector = 0; // 1〜5 ならピックアップセレクターの切り替え（note は無視）
 };
 
 std::vector<Event> makeDemoSequence()
@@ -60,6 +61,19 @@ std::vector<Event> makeDemoSequence()
         ev.push_back({ t + 1.0, 52, 0.0f });
         t += 1.2;
     }
+
+    // 5) ピックアップセレクター 1〜5 で同じ E コードを弾き比べ
+    t += 0.5;
+    for (int sel = 1; sel <= 5; ++sel) {
+        ev.push_back({ t - 0.05, 0, 0.0f, sel });
+        for (int i = 0; i < 6; ++i)
+            ev.push_back({ t + i * 0.015, chordE[i], 0.8f });
+        t += 2.2;
+        for (int n : chordE)
+            ev.push_back({ t, n, 0.0f });
+        t += 0.3;
+    }
+    ev.push_back({ t, 0, 0.0f, 5 }); // 既定（ネック）に戻す
     return ev;
 }
 
@@ -71,11 +85,14 @@ int main(int argc, char** argv)
     const int sampleRate = argc > 2 ? std::atoi(argv[2]) : 48000;
 
     phis::Guitar guitar;
+    phis::GuitarParams params;
+    params.controls.selector = 5;
+    guitar.setParams(params);
     guitar.prepare(sampleRate);
 
     auto events = makeDemoSequence();
     // 時刻順に並べ替える。同時刻ならノートオフ(velocity 0)を先に処理する。
-    std::sort(events.begin(), events.end(), [](const Event& a, const Event& b) {
+    std::stable_sort(events.begin(), events.end(), [](const Event& a, const Event& b) {
         return a.time != b.time ? a.time < b.time : a.velocity < b.velocity;
     });
 
@@ -88,20 +105,20 @@ int main(int argc, char** argv)
         const auto eventPos = std::min(static_cast<std::size_t>(e.time * sampleRate), totalSamples);
         guitar.render(out.data() + pos, static_cast<int>(eventPos - pos));
         pos = eventPos;
-        if (e.velocity > 0.0f)
+        if (e.selector > 0) {
+            params.controls.selector = e.selector;
+            guitar.setParams(params);
+        } else if (e.velocity > 0.0f)
             guitar.noteOn(e.note, e.velocity);
         else
             guitar.noteOff(e.note);
     }
     guitar.render(out.data() + pos, static_cast<int>(totalSamples - pos));
 
-    // プラグインの既定値 Output = -12dB に合わせる
-    const float gain = std::pow(10.0f, -12.0f / 20.0f);
+    // 出力はケーブルの先の電圧そのもの（0 dBFS = 1V）。ゲインは掛けない
     float peak = 0.0f;
-    for (auto& x : out) {
-        x *= gain;
+    for (auto& x : out)
         peak = std::max(peak, std::abs(x));
-    }
 
     if (!phis::writeWav16(path, out, sampleRate)) {
         std::fprintf(stderr, "failed to write %s\n", path.c_str());

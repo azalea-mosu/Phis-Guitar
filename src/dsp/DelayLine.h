@@ -41,6 +41,24 @@ public:
     // delay サンプル前に書いた値を読む（整数遅延, delay >= 1）
     float readInt(std::size_t delay) const { return buffer_[(writePos_ - delay) & mask_]; }
 
+    // 小数遅延を 3 次ラグランジュ補間で読む（delay >= 2）。
+    // 周りの 4 点を通る 3 次式で補間するので、線形補間より高域の誤差がずっと小さい。
+    // ループの外（1 回しか通らない処理）で小数遅延が欲しいときに使う。
+    float readCubic(float delay) const
+    {
+        const auto whole = static_cast<std::size_t>(delay);
+        const float f = delay - static_cast<float>(whole);
+        const float xm1 = readInt(whole - 1);
+        const float x0 = readInt(whole);
+        const float x1 = readInt(whole + 1);
+        const float x2 = readInt(whole + 2);
+        const float cm1 = -f * (f - 1.0f) * (f - 2.0f) / 6.0f;
+        const float c0 = (f + 1.0f) * (f - 1.0f) * (f - 2.0f) / 2.0f;
+        const float c1 = -(f + 1.0f) * f * (f - 2.0f) / 2.0f;
+        const float c2 = (f + 1.0f) * f * (f - 1.0f) / 6.0f;
+        return cm1 * xm1 + c0 * x0 + c1 * x1 + c2 * x2;
+    }
+
     // 小数遅延を線形補間で読む。
     // 注意: 線形補間は高域を削る副作用があるので、弦ループの中では使わない
     //       （弦ループでは readInt + Thiran オールパスを使う）。

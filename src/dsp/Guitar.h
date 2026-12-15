@@ -8,6 +8,8 @@
 // ============================================================================
 
 #include "GuitarString.h"
+#include "MagneticPickup.h"
+#include "StratCircuit.h"
 
 #include <array>
 #include <cstdint>
@@ -20,6 +22,10 @@ struct GuitarParams {
     float stiffness = 1.0f;      // 非調和性の倍率（1 = 標準的な弦の計算値）
     float pluckPosition = 0.13f;
     float brightness = 0.5f;
+
+    // ---- ピックアップと回路 ----
+    StratControls controls;       // セレクター、ボリューム、トーン、ケーブル
+    float pickupHeightMm = 2.5f;  // 弦とポールピースの距離
 };
 
 // 弦 1 本の物理的な仕様。非調和性係数 B の計算に使う。
@@ -45,6 +51,8 @@ public:
     // numSamples 分のモノラル信号を out に書く（上書き）
     void render(float* out, int numSamples);
 
+    static constexpr int kNumPickups = 3; // ブリッジ, ミドル, ネック
+
 private:
     int chooseString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;
@@ -61,6 +69,23 @@ private:
         { 64, 0.254, 72.6 }, // E4 .010
     } };
     std::array<double, kNumStrings> openInharmonicity_ {};
+
+    // ピックアップ中心までのブリッジ（サドル）からの距離 [mm]。[弦][ピックアップ]
+    // ブリッジ側は斜めに付いていて、高音弦ほどブリッジに近い。概算値。
+    static constexpr double kPickupDistanceMm[kNumStrings][kNumPickups] = {
+        { 47.0, 99.0, 158.0 }, // 6 弦
+        { 45.0, 99.0, 158.0 },
+        { 43.0, 99.0, 158.0 },
+        { 41.0, 99.0, 158.0 },
+        { 39.0, 99.0, 158.0 },
+        { 37.0, 99.0, 158.0 }, // 1 弦
+    };
+    // 各弦・各ピックアップで「何サンプル前の出力を引くか」（櫛形フィルタの遅延）
+    std::array<std::array<float, kNumPickups>, kNumStrings> pickupDelay_ {};
+    std::array<std::array<MagneticPickup, kNumPickups>, kNumStrings> sensors_ {};
+    MagneticParams magnetic_;
+    StratCircuit circuit_;
+    double sampleRate_ = 48000.0;
     std::array<GuitarString, kNumStrings> strings_;
     // 各弦で今押さえている（鍵盤を押している）ノート。-1 なら押さえていない
     std::array<int, kNumStrings> heldNote_ { -1, -1, -1, -1, -1, -1 };

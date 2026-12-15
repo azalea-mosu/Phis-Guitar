@@ -6,6 +6,13 @@ namespace phis {
 
 namespace {
 
+// 起電力の大きさの換算: 内部の速度の単位 → ボルト。
+// 強めのストロークで出力のピークが数百 mV になるよう、実測で合わせた値。
+constexpr float kEmfVoltsPerUnit = 0.15f;
+// 変位の換算: 6 弦開放を最強で弾いたとき、ネック位置での振幅が約 0.8mm になるよう合わせた値
+// （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
+constexpr float kMmPerUnitAt48k = 0.0115f;
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kSteelYoungModulus = 2.0e11; // 鋼のヤング率 [Pa]
 
@@ -27,6 +34,13 @@ DecayParams decayFrom(const GuitarParams& p)
 
 void Guitar::prepare(double sampleRate)
 {
+    sampleRate_ = sampleRate;
+    for (auto& row : sensors_)
+        for (auto& s : row)
+            s.prepare(sampleRate);
+    circuit_.prepare(sampleRate);
+    magnetic_.mmPerUnit = static_cast<float>(kMmPerUnitAt48k * 48000.0 / sampleRate);
+
     // 硬い棒（弦）の非調和性係数:  B = π³ E d⁴ / (64 T L²)
     // 太い・張力が弱い・短い弦ほど B が大きい（倍音が高くずれる）。
     for (int s = 0; s < kNumStrings; ++s) {
@@ -49,6 +63,8 @@ void Guitar::prepare(double sampleRate)
 void Guitar::setParams(const GuitarParams& params)
 {
     params_ = params;
+    magnetic_.heightMm = params_.pickupHeightMm;
+    circuit_.setControls(params_.controls);
     const auto decay = decayFrom(params_);
     for (auto& s : strings_)
         s.setDecay(decay);
@@ -98,8 +114,22 @@ void Guitar::noteOn(int midiNote, float velocity)
     const int fret = midiNote - specs_[si].openNote;
     // ノイズの種を毎回変える → 同じ音でも弾くたびに微妙に違う（人間らしさ）
     const std::uint32_t seed = 0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(s);
-    strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, seed);
+    const float freq = midiToHz(midiNote);
+    strings_[si].pluck(freq, inharmonicityFor(s, fret), p, seed);
     heldNote_[si] = midiNote;
+
+    // ---- ピックアップが弦のどこを見ているか ----
+    // 位置 x の速度 = (ブリッジへ向かう波) + (ブリッジで反転して戻ってきた波)。
+    // 戻ってくる波は 2x/c 秒遅れるので、出力 y と、その (x/L)·周期 サンプル前を引けばよい:
+    //     v(x) = y[n] - y[n - (x/L)·P]        （L はフレットで短くなった振動長）
+    // これは櫛形フィルタで、x/L の整数倍に当たる倍音が打ち消される。
+    const double vibratingLength = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0); // mm
+    const double period = sampleRate_ / freq;
+    for (int k = 0; k < kNumPickups; ++k) {
+        const double ratio = kPickupDistanceMm[si][k] / vibratingLength;
+        pickupDelay_[si][static_cast<std::size_t>(k)] = static_cast<float>(std::max(2.0, ratio * period));
+        sensors_[si][static_cast<std::size_t>(k)].reset();
+    }
 }
 
 void Guitar::noteOff(int midiNote)
@@ -124,10 +154,23 @@ void Guitar::allNotesOff()
 void Guitar::render(float* out, int numSamples)
 {
     for (int i = 0; i < numSamples; ++i) {
-        float sum = 0.0f;
-        for (auto& s : strings_)
-            sum += s.process();
-        out[i] = sum;
+        // 各ピックアップの起電力 = 全弦の寄与の合計（磁気的にはほぼ独立に足し合わさる）
+        float emf[kNumPickups] { 0.0f, 0.0f, 0.0f };
+        for (std::size_t s = 0; s < strings_.size(); ++s) {
+            auto& str = strings_[s];
+            if (!str.isActive())
+                continue;
+            const float y = str.process();
+            for (std::size_t k = 0; k < kNumPickups; ++k) {
+                const float velocity = y - str.tap(pickupDelay_[s][k]);
+                emf[k] += sensors_[s][k].process(velocity, magnetic_);
+            }
+        }
+        for (float& e : emf)
+            e *= kEmfVoltsPerUnit;
+
+        // 回路を通して、ケーブルの先の電圧 [V] を出力（0 dBFS = 1V）
+        out[i] = circuit_.process(emf);
     }
 }
 

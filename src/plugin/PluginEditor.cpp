@@ -5,14 +5,20 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     , processor_(p)
     , keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
-    // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る
+    // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
+    // 先頭 6 個が上段（弦）、残りが下段（セレクターの右に並ぶ）
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 6> defs { {
+    const std::array<Def, 11> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
         { "pluckPos", "Pick Pos" },
         { "brightness", "Brightness" },
+        { "pickupHeight", "PU Height" },
+        { "volume", "Volume" },
+        { "tone1", "Tone 1 (Neck)" },
+        { "tone2", "Tone 2 (M/B)" },
+        { "cable", "Cable" },
         { "output", "Output" },
     } };
 
@@ -30,13 +36,22 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
             processor_.apvts, defs[i].id, k.slider);
     }
 
+    // ComboBox の項目はパラメータの選択肢から作る（ID は 1 始まり）
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("selector")))
+        selector_.addItemList(choice->choices, 1);
+    addAndMakeVisible(selector_);
+    selectorLabel_.setText("Pickup", juce::dontSendNotification);
+    selectorLabel_.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(selectorLabel_);
+    selectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processor_.apvts, "selector", selector_);
+
     // ギターの音域 E2(40) 〜 E6(88) あたりを表示
     keyboard_.setAvailableRange(40, 88);
-    keyboard_.setKeyWidth(16.0f);
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(760, 270);
+    setSize(780, 420);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -52,13 +67,27 @@ void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
     area.removeFromTop(32);                         // タイトル
-    keyboard_.setBounds(area.removeFromBottom(80)); // 下段: 鍵盤
+    keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
+    keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 29.0f); // E2〜E6 の白鍵 29 個で幅いっぱい
 
-    // 残りを横に等分してつまみを置く
-    const int w = area.getWidth() / static_cast<int>(knobs_.size());
-    for (auto& k : knobs_) {
-        auto cell = area.removeFromLeft(w).reduced(8);
+    const int rowHeight = area.getHeight() / 2;
+    const int w = area.getWidth() / kKnobsPerRow;
+    auto placeKnob = [](Knob& k, juce::Rectangle<int> cell) {
+        cell = cell.reduced(6);
         k.label.setBounds(cell.removeFromTop(20));
         k.slider.setBounds(cell);
-    }
+    };
+
+    // 上段: 弦とピッキング
+    auto top = area.removeFromTop(rowHeight);
+    for (std::size_t i = 0; i < kKnobsPerRow; ++i)
+        placeKnob(knobs_[i], top.removeFromLeft(w));
+
+    // 下段: セレクター + ボリューム、トーン、ケーブル、出力
+    auto bottom = area;
+    auto selectorCell = bottom.removeFromLeft(w).reduced(6);
+    selectorLabel_.setBounds(selectorCell.removeFromTop(20));
+    selector_.setBounds(selectorCell.withSizeKeepingCentre(selectorCell.getWidth(), 26));
+    for (std::size_t i = kKnobsPerRow; i < knobs_.size(); ++i)
+        placeKnob(knobs_[i], bottom.removeFromLeft(w));
 }

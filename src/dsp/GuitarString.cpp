@@ -136,6 +136,7 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     const auto maxPeriod = static_cast<std::size_t>(sampleRate / lowestFrequencyHz) + 8;
     for (auto& pol : pol_)
         pol.delay.allocate(maxPeriod);
+    history_.allocate(maxPeriod + 4);
     excitation_.assign(maxPeriod, 0.0f);
     envelopeDecay_ = std::exp(-1.0f / (0.05f * static_cast<float>(sampleRate)));
     reset();
@@ -145,6 +146,7 @@ void GuitarString::reset()
 {
     for (auto& pol : pol_)
         pol.resetState();
+    history_.clear();
     excitationPos_ = excitationLength_ = 0;
     envelope_ = 0.0f;
     active_ = false;
@@ -259,6 +261,7 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     polGain_[0] = std::cos(angle);
     polGain_[1] = std::sin(angle);
 
+    history_.clear();
     buildExcitation(period, p);
     excitationPos_ = 0;
     active_ = true;
@@ -296,6 +299,7 @@ float GuitarString::process()
     const float v = pol_[0].process(input * polGain_[0]);
     const float h = pol_[1].process(input * polGain_[1]);
     const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
+    history_.write(out);
 
     envelope_ = std::max(std::abs(out), envelope_ * envelopeDecay_);
     if (excitationPos_ >= excitationLength_ && envelope_ < 1e-5f)

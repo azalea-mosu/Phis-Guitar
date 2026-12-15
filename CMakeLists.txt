@@ -15,6 +15,8 @@ option(PHIS_BUILD_PLUGIN "Build the VST3 / Standalone plugin (downloads JUCE)" O
 add_library(phis_dsp STATIC
     src/dsp/GuitarString.cpp
     src/dsp/Guitar.cpp
+    src/dsp/LinearCircuit.cpp
+    src/dsp/StratCircuit.cpp
 )
 target_include_directories(phis_dsp PUBLIC src)
 
@@ -37,6 +39,9 @@ enable_testing()
 add_executable(phis_tests tests/test_string.cpp)
 target_link_libraries(phis_tests PRIVATE phis_dsp)
 add_test(NAME string_model COMMAND phis_tests)
+add_executable(phis_tests_pickup tests/test_pickup.cpp)
+target_link_libraries(phis_tests_pickup PRIVATE phis_dsp)
+add_test(NAME pickup_circuit COMMAND phis_tests_pickup)
 
 # ----------------------------------------------------------------------------
 # プラグイン本体（JUCE を GitHub から自動取得）

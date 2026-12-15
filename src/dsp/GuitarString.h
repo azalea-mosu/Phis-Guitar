@@ -52,7 +52,10 @@ public:
 
     void setDecay(const DecayParams& decay);
 
-    float process(); // 1 サンプル進めて出力を返す
+    float process(); // 1 サンプル進めて出力を返す（ブリッジ側から見た弦の波）
+
+    // delay サンプル前の出力（ピックアップ位置の計算用, delay >= 2）
+    float tap(float delay) const { return history_.readCubic(delay); }
 
     bool isActive() const { return active_; }
 
@@ -92,6 +95,8 @@ private:
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
     float polGain_[2] { 1.0f, 0.0f }; // 励振の振り分け
     float pickupWeight_[2] { 1.0f, 0.3f }; // ピックアップの感度
+
+    DelayLine history_; // 出力の履歴（ピックアップが弦の別の場所を見るため）
 
     std::vector<float> excitation_;
     std::size_t excitationLength_ = 0;

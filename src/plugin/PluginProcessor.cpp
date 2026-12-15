@@ -11,6 +11,12 @@ constexpr const char* stiffness = "stiffness";
 constexpr const char* pluckPos = "pluckPos";
 constexpr const char* brightness = "brightness";
 constexpr const char* output = "output";
+constexpr const char* selector = "selector";
+constexpr const char* volume = "volume";
+constexpr const char* tone1 = "tone1";
+constexpr const char* tone2 = "tone2";
+constexpr const char* pickupHeight = "pickupHeight";
+constexpr const char* cable = "cable";
 } // namespace ids
 
 PhisGuitarProcessor::PhisGuitarProcessor()
@@ -24,6 +30,12 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     pluckPosParam_ = apvts.getRawParameterValue(ids::pluckPos);
     brightnessParam_ = apvts.getRawParameterValue(ids::brightness);
     outputParam_ = apvts.getRawParameterValue(ids::output);
+    selectorParam_ = apvts.getRawParameterValue(ids::selector);
+    volumeParam_ = apvts.getRawParameterValue(ids::volume);
+    tone1Param_ = apvts.getRawParameterValue(ids::tone1);
+    tone2Param_ = apvts.getRawParameterValue(ids::tone2);
+    pickupHeightParam_ = apvts.getRawParameterValue(ids::pickupHeight);
+    cableParam_ = apvts.getRawParameterValue(ids::cable);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createParameterLayout()
@@ -54,9 +66,34 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
         ParameterID { ids::brightness, 1 }, "Pick Brightness",
         NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
 
+    // ---- ピックアップと回路（実機のストラトと同じ操作部） ----
+    // AudioParameterChoice: 選択肢から 1 つを選ぶパラメータ。値は 0 始まりの番号
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::selector, 1 }, "Pickup",
+        StringArray { "1: Bridge", "2: Bridge + Middle", "3: Middle", "4: Middle + Neck", "5: Neck" }, 4));
+
+    // ボリュームとトーンは実機のつまみと同じ 0〜10 表記
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::volume, 1 }, "Volume", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::tone1, 1 }, "Tone 1 (Neck)", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::tone2, 1 }, "Tone 2 (Mid/Bridge)", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
+
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::pickupHeight, 1 }, "Pickup Height",
+        NormalisableRange<float>(1.5f, 5.0f, 0.01f), 2.5f,
+        AudioParameterFloatAttributes().withLabel("mm")));
+
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::cable, 1 }, "Cable",
+        NormalisableRange<float>(50.0f, 2000.0f, 1.0f, 0.5f), 400.0f,
+        AudioParameterFloatAttributes().withLabel("pF")));
+
+    // 出力は「ケーブルの先の電圧」で 0 dBFS = 1V。アンプシミュの入力に合わせて調整する
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::output, 1 }, "Output",
-        NormalisableRange<float>(-36.0f, 6.0f, 0.1f), -12.0f,
+        NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f,
         AudioParameterFloatAttributes().withLabel("dB")));
 
     return layout;
@@ -126,6 +163,12 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.stiffness = stiffnessParam_->load();
     params.pluckPosition = pluckPosParam_->load();
     params.brightness = brightnessParam_->load();
+    params.pickupHeightMm = pickupHeightParam_->load();
+    params.controls.selector = static_cast<int>(selectorParam_->load()) + 1; // 0 始まり → 1〜5
+    params.controls.volume = volumeParam_->load() / 10.0f;
+    params.controls.tone1 = tone1Param_->load() / 10.0f;
+    params.controls.tone2 = tone2Param_->load() / 10.0f;
+    params.controls.cablePf = cableParam_->load();
     guitar_.setParams(params);
     outputGain_.setTargetValue(juce::Decibels::decibelsToGain(outputParam_->load()));
 

@@ -1,6 +1,7 @@
 #pragma once
 // ============================================================================
-// PluginEditor: 仮の GUI。つまみ 6 つと画面鍵盤（スタンドアロンでの試奏用）。
+// PluginEditor: 仮の GUI（2 段）と画面鍵盤（スタンドアロンでの試奏用）
+//   上段: 弦とピッキング   下段: ギター本体の操作部（実機と同じもの）
 // 見た目は後回し。今は「音を確かめられること」が目的。
 // ============================================================================
 
@@ -27,8 +28,16 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
+    static constexpr int kKnobsPerRow = 6;
+
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 6> knobs_;
+    std::array<Knob, 11> knobs_;
+
+    // ピックアップセレクター（5 択）はドロップダウンで
+    juce::ComboBox selector_;
+    juce::Label selectorLabel_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> selectorAttachment_;
+
     juce::MidiKeyboardComponent keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)

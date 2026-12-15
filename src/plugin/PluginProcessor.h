@@ -77,6 +77,12 @@ private:
     std::atomic<float>* pluckPosParam_ = nullptr;
     std::atomic<float>* brightnessParam_ = nullptr;
     std::atomic<float>* outputParam_ = nullptr;
+    std::atomic<float>* selectorParam_ = nullptr;
+    std::atomic<float>* volumeParam_ = nullptr;
+    std::atomic<float>* tone1Param_ = nullptr;
+    std::atomic<float>* tone2Param_ = nullptr;
+    std::atomic<float>* pickupHeightParam_ = nullptr;
+    std::atomic<float>* cableParam_ = nullptr;
 
     // 音量を急に変えるとプチッと鳴るので、数十 ms かけて滑らかに変える
     juce::SmoothedValue<float> outputGain_;
