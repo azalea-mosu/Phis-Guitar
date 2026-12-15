@@ -61,7 +61,9 @@ public:
     // strength: 指が弦を叩く・はじく強さ（小さな励振として足す）
     void legato(float frequencyHz, float inharmonicity, float strength, std::uint32_t seed);
 
-    void release(); // ノートオフ: 左手を浮かせて弦をミュートする
+    // ノートオフ: 左手を浮かせて弦をミュートする。
+    // 指が振動中の弦に触れる接触音と、手が弦を押さえる「トン」も出す（muteNoise = 0 で無効）
+    void release(float muteNoise = 1.0f);
     bool isReleased() const { return released_; }
 
     void setDecay(const DecayParams& decay);
@@ -70,6 +72,9 @@ public:
     void setPitchOffsetCents(float cents) { pitchOffsetCents_ = cents; } // ベンド + ビブラート
 
     float process(); // 1 サンプル進めて出力を返す（ブリッジ側から見た弦の波）
+
+    // 弦の波とは別に、ピックアップの位置で弦が動く速度（ミュートの「トン」）。process() の後に読む
+    float directVelocity() const { return thump_; }
 
     // delay サンプル前の出力（ピックアップ位置の計算用, delay >= 2）
     float tap(float delay) const { return history_.readCubic(delay); }
@@ -91,6 +96,10 @@ private:
         float loopDelayStep = 0.0f; // 1 サンプルごとの変化量（直線補間）
         std::array<FirstOrderAllpass, kDispersionStages> dispersion;
         LossFilter loss;
+        // 損失フィルタの係数は目標値へ約 2ms かけて近づける。
+        // 1 サンプルで切り替えると弦の振幅が段差状に変わり、「プチッ」というクリックになる。
+        float lossTargetB = 1.0f, lossTargetA = 0.0f;
+        float coefSmooth = 0.01f;
 
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
@@ -103,6 +112,8 @@ private:
             loopDelay += loopDelayStep;
             for (auto& ap : dispersion)
                 x = ap.process(x);
+            loss.b += coefSmooth * (lossTargetB - loss.b);
+            loss.a += coefSmooth * (lossTargetA - loss.a);
             x = loss.process(x);
             const float out = x + input;
             delay.write(out);
@@ -112,7 +123,7 @@ private:
 
     void buildExcitation(float period, const PluckParams& p);
     void setFret(float frequencyHz, float inharmonicity); // 分散と損失を設計し直す
-    void configureLoss(Polarization& pol);
+    void configureLoss(Polarization& pol, bool immediate = false);
     void updatePitch(bool immediate); // コントロールレートの音程計算
 
     double sampleRate_ = 48000.0;
@@ -144,6 +155,13 @@ private:
     float palmMute_ = 0.0f;
     bool released_ = false;
     bool active_ = false;
+
+    // ミュートのノイズ（release で作り、process で少しずつ使う）
+    std::vector<float> muteTick_;   // 接触音: 弦に入れる短いノイズ
+    std::vector<float> muteThump_;  // 「トン」: ピックアップでの速度に直接足す
+    std::size_t muteTickLength_ = 0, muteTickPos_ = 0;
+    std::size_t muteThumpLength_ = 0, muteThumpPos_ = 0;
+    float thump_ = 0.0f;
 
     float envelope_ = 0.0f;
     float envelopeDecay_ = 0.999f;

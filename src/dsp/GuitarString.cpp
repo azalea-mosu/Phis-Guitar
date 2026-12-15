@@ -32,6 +32,12 @@ constexpr float kRepluckRemain = 0.25f;
 
 // ベンドでどこまで音程を上げられるか（分散フィルタの遅延の予算を決める）
 constexpr float kMaxBendUpRatio = 1.19f; // 3 半音
+// ミュートのノイズ（実機の録音で、止める直前の音の大きさに対して測った値に合わせた）
+constexpr float kMuteTickSec = 0.004f;   // 接触音の長さ
+constexpr float kMuteThumpSec = 0.035f;  // 「トン」の長さ（約 30Hz の 1 周期）
+constexpr float kMuteTickGain = 0.03f;   // 弦の振幅（RMS）に対する倍率
+constexpr float kMuteThumpGain = 0.5f;
+
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 330.0f;
 
@@ -162,11 +168,16 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     sampleRate_ = sampleRate;
     // 最低音をさらに少し下げても（将来のアーム・ダウンチューニング）収まるよう余裕を持たせる
     const auto maxPeriod = static_cast<std::size_t>(sampleRate / lowestFrequencyHz) + 16;
-    for (auto& pol : pol_)
+    for (auto& pol : pol_) {
         pol.delay.allocate(maxPeriod);
+        pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
+    }
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
     history_.allocate(maxPeriod + 4);
     excitation_.assign(maxPeriod, 0.0f);
+    // 実時間処理中に確保しないよう、ここで最大の長さを取っておく
+    muteTick_.assign(static_cast<std::size_t>(kMuteTickSec * sampleRate) + 1, 0.0f);
+    muteThump_.assign(static_cast<std::size_t>(kMuteThumpSec * sampleRate) + 1, 0.0f);
     envelopeDecay_ = std::exp(-1.0f / (0.05f * static_cast<float>(sampleRate)));
     reset();
 }
@@ -177,12 +188,15 @@ void GuitarString::reset()
         pol.resetState();
     history_.clear();
     excitationPos_ = excitationLength_ = 0;
+    muteTickPos_ = muteTickLength_ = 0;
+    muteThumpPos_ = muteThumpLength_ = 0;
+    thump_ = 0.0f;
     envelope_ = 0.0f;
     meanSquare_ = 0.0f;
     active_ = false;
 }
 
-void GuitarString::configureLoss(Polarization& pol)
+void GuitarString::configureLoss(Polarization& pol, bool immediate)
 {
     const double fs = sampleRate_;
     const double f = frequency_ + pol.detuneHz;
@@ -214,8 +228,12 @@ void GuitarString::configureLoss(Polarization& pol)
     const double g0 = std::pow(10.0, -3.0 / (f * t60Low));
     const double g1 = std::pow(10.0, -3.0 / (f * t60High));
     const auto c = LossFilter::design(w0, g0, w1, g1);
-    pol.loss.b = static_cast<float>(c.b);
-    pol.loss.a = static_cast<float>(c.a);
+    pol.lossTargetB = static_cast<float>(c.b);
+    pol.lossTargetA = static_cast<float>(c.a);
+    if (immediate) { // 新しい音を弾いたとき（フレットが変わったとき）は、すぐに切り替える
+        pol.loss.b = pol.lossTargetB;
+        pol.loss.a = pol.lossTargetA;
+    }
 }
 
 void GuitarString::updatePitch(bool immediate)
@@ -233,7 +251,7 @@ void GuitarString::updatePitch(bool immediate)
         const double w = 2.0 * kPi * f / fs;
         // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
         const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
-                                 + LossFilter::phaseDelay(pol.loss.a, w);
+                                 + LossFilter::phaseDelay(pol.lossTargetA, w);
         const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
         if (immediate) {
             pol.loopDelay = target;
@@ -256,7 +274,7 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity)
     for (auto& pol : pol_) {
         for (auto& ap : pol.dispersion)
             ap.a = dispersionA_;
-        configureLoss(pol);
+        configureLoss(pol, true);
     }
     meanSquareCoeff_ = static_cast<float>(1.0 / std::max(period, 1.0)); // 約 1 周期で平均
 }
@@ -369,11 +387,40 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     envelope_ = std::max(envelope_, 0.5f);
 }
 
-void GuitarString::release()
+void GuitarString::release(float muteNoise)
 {
     if (!active_ || released_)
         return;
     released_ = true;
+
+    // ---- ミュートのノイズ ----
+    // 大きさは、止める瞬間に弦がどれだけ振れているか（ループの波の実効値）で決まる。
+    // 毎回の指の当たり方の違いとして ±30% ばらつかせる。
+    const float amp = std::sqrt(meanSquare_) * std::clamp(muteNoise, 0.0f, 2.0f);
+    if (amp > 1e-6f) {
+        // 接触音: 指が弦に当たった衝撃。ほぼ白色のノイズを差分で高域寄りにし、窓をかける。
+        // 弦に入れるので、弦の倍音として鳴り、ミュートの減衰ですぐ消える。
+        muteTickLength_ = muteTick_.size();
+        const float tickGain = kMuteTickGain * amp * (1.0f + 0.3f * nextNoise(rng_));
+        float prev = 0.0f;
+        for (std::size_t i = 0; i < muteTickLength_; ++i) {
+            const float w = std::sin(static_cast<float>(kPi) * static_cast<float>(i) / static_cast<float>(muteTickLength_));
+            const float n = nextNoise(rng_);
+            muteTick_[i] = tickGain * w * (n - prev);
+            prev = n;
+        }
+        muteTickPos_ = 0;
+
+        // 「トン」: 手が弦全体をゆっくり押す。変位が山なり (1 - cos) に動くので、速度は sin の 1 周期。
+        // 押す向き（磁石へ近づくか離れるか）は毎回違う。
+        muteThumpLength_ = muteThump_.size();
+        const float sign = nextNoise(rng_) < 0.0f ? -1.0f : 1.0f;
+        const float thumpGain = sign * kMuteThumpGain * amp * (1.0f + 0.3f * nextNoise(rng_));
+        for (std::size_t i = 0; i < muteThumpLength_; ++i)
+            muteThump_[i] = thumpGain * std::sin(2.0f * static_cast<float>(kPi) * static_cast<float>(i) / static_cast<float>(muteThumpLength_));
+        muteThumpPos_ = 0;
+    }
+
     for (auto& pol : pol_)
         configureLoss(pol);
 }
@@ -418,7 +465,13 @@ float GuitarString::process()
     if (excitationPos_ < excitationLength_)
         input = excitation_[excitationPos_++];
 
-    const float v = pol_[0].process(input * polGain_[0]);
+    // 接触音は指が弦を指板へ押す向き（縦）に入る
+    float tick = 0.0f;
+    if (muteTickPos_ < muteTickLength_)
+        tick = muteTick_[muteTickPos_++];
+    thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
+
+    const float v = pol_[0].process(input * polGain_[0] + tick);
     const float h = pol_[1].process(input * polGain_[1]);
     const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
     history_.write(out);
@@ -427,7 +480,7 @@ float GuitarString::process()
     meanSquare_ += meanSquareCoeff_ * (v * v + h * h - meanSquare_);
 
     envelope_ = std::max(std::abs(out), envelope_ * envelopeDecay_);
-    if (excitationPos_ >= excitationLength_ && envelope_ < 1e-5f)
+    if (excitationPos_ >= excitationLength_ && muteThumpPos_ >= muteThumpLength_ && envelope_ < 1e-5f)
         reset();
 
     return out;

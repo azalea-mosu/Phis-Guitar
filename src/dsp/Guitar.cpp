@@ -387,7 +387,7 @@ void Guitar::render(float* out, int numSamples)
             const float period = str.currentPeriod();
             for (std::size_t k = 0; k < kNumPickups; ++k) {
                 const float delay = std::max(2.0f, state_[s].pickupRatio[k] * period);
-                const float velocity = y - str.tap(delay);
+                const float velocity = y - str.tap(delay) + str.directVelocity();
                 emf[k] += sensors_[s][k].process(velocity, magnetic_);
             }
         }
