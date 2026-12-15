@@ -42,11 +42,12 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
             processor_.apvts, defs[i].id, k.slider);
     }
 
-    // 4 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）
-    const std::array<Def, 9> levelDefs { {
+    // 4 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）と、ハム
+    const std::array<Def, 10> levelDefs { {
         { "bridgeLevel", "Bridge PU" }, { "middleLevel", "Middle PU" }, { "neckLevel", "Neck PU" },
         { "str6Level", "6th Str" }, { "str5Level", "5th Str" }, { "str4Level", "4th Str" },
         { "str3Level", "3rd Str" }, { "str2Level", "2nd Str" }, { "str1Level", "1st Str" },
+        { "hum", "Hum" },
     } };
     for (std::size_t i = 0; i < levelKnobs_.size(); ++i) {
         auto& k = levelKnobs_[i];
@@ -70,6 +71,15 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     selectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "selector", selector_);
 
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("humFreq")))
+        humFreq_.addItemList(choice->choices, 1);
+    addAndMakeVisible(humFreq_);
+    humFreqLabel_.setText("Hum Freq", juce::dontSendNotification);
+    humFreqLabel_.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(humFreqLabel_);
+    humFreqAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processor_.apvts, "humFreq", humFreq_);
+
     // 演奏: レガート（トグル）と弦の選び方（ドロップダウン）
     addAndMakeVisible(legatoButton_);
     legatoAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -85,7 +95,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(780, 720);
+    setSize(840, 720);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -125,11 +135,14 @@ void PhisGuitarEditor::resized()
     for (std::size_t i = kKnobsPerRow; i < 2 * kKnobsPerRow - 1; ++i)
         placeKnob(knobs_[i], middle.removeFromLeft(w));
 
-    // 4 段目（一番下）: 出力のバランス 9 個
+    // 4 段目（一番下）: 出力のバランス 9 個 + ハム + ハムの周波数 = 11 列
     auto levels = area.removeFromBottom(rowHeight);
-    const int lw = levels.getWidth() / static_cast<int>(levelKnobs_.size());
+    const int lw = levels.getWidth() / (static_cast<int>(levelKnobs_.size()) + 1);
     for (auto& k : levelKnobs_)
         placeKnob(k, levels.removeFromLeft(lw));
+    auto humCell = levels.reduced(6);
+    humFreqLabel_.setBounds(humCell.removeFromTop(20));
+    humFreq_.setBounds(humCell.withSizeKeepingCentre(humCell.getWidth(), 26));
 
     // 3 段目: 演奏。6 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
     auto bottom = area;

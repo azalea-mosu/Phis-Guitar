@@ -25,6 +25,8 @@ constexpr const char* bendRange = "bendRange";
 constexpr const char* legato = "legato";
 constexpr const char* stringMode = "stringMode";
 constexpr const char* fretBuzz = "fretBuzz";
+constexpr const char* hum = "hum";
+constexpr const char* humFreq = "humFreq";
 constexpr const char* pickupLevel[3] = { "bridgeLevel", "middleLevel", "neckLevel" };
 constexpr const char* stringLevel[6] = { "str6Level", "str5Level", "str4Level", "str3Level", "str2Level", "str1Level" };
 } // namespace ids
@@ -54,6 +56,8 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     legatoParam_ = apvts.getRawParameterValue(ids::legato);
     stringModeParam_ = apvts.getRawParameterValue(ids::stringMode);
     fretBuzzParam_ = apvts.getRawParameterValue(ids::fretBuzz);
+    humParam_ = apvts.getRawParameterValue(ids::hum);
+    humFreqParam_ = apvts.getRawParameterValue(ids::humFreq);
     for (int k = 0; k < 3; ++k)
         pickupLevelParam_[k] = apvts.getRawParameterValue(ids::pickupLevel[k]);
     for (int s = 0; s < 6; ++s)
@@ -135,6 +139,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::fretBuzz, 1 }, "Fret Buzz",
         NormalisableRange<float>(0.0f, 1.0f, 0.001f), phis::GuitarParams {}.fretBuzz));
+
+    // ハム（電源ノイズ）。0 で無し、0.5 で実機の録音と同じくらい
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::hum, 1 }, "Hum", NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::humFreq, 1 }, "Hum Freq", StringArray { "50 Hz", "60 Hz" }, 0));
 
     // ピックアップごと・弦ごとの出力。初期値は GuitarParams の値（実機の録音から）を使う
     {
@@ -253,6 +263,8 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.autoLegato = legatoParam_->load() > 0.5f;
     params.stringMode = static_cast<int>(stringModeParam_->load());
     params.fretBuzz = fretBuzzParam_->load();
+    params.humLevel = humParam_->load();
+    params.humFreqHz = humFreqParam_->load() > 0.5f ? 60 : 50;
     for (std::size_t k = 0; k < 3; ++k)
         params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
     for (std::size_t s = 0; s < 6; ++s)

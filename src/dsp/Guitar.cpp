@@ -42,6 +42,15 @@ constexpr int kLegatoMaxInterval = 5;
 constexpr double kPickAngleRatio = 1.5;
 
 constexpr double kPi = 3.14159265358979323846;
+
+// ハム（電源ノイズ）の倍音: 実機の録音の無音部分（ミュート後）から測った、1〜8 倍音の振幅比 [dB]。
+// 第 5 倍音（50Hz なら 250Hz）が一番大きく、奇数倍音が強い。電源の波形がひずんでいるため。
+// 位相は適当な固定値（毎回同じ音色になるように）。
+constexpr int kHumHarmonics = 8;
+constexpr float kHumHarmonicDb[kHumHarmonics] = { -12.0f, -15.0f, -17.0f, -21.0f, 0.0f, -25.0f, -27.0f, -30.0f };
+constexpr float kHumHarmonicPhase[kHumHarmonics] = { 0.0f, 1.3f, 2.9f, 0.7f, 4.1f, 5.2f, 2.2f, 3.6f };
+// つまみ 1 のときの起電力の振幅（第 5 倍音）[V]。0.5 で実機の「音の約 -44dB」になるよう合わせた値
+constexpr float kHumVolts = 1.0e-3f;
 constexpr double kSteelYoungModulus = 2.0e11; // 鋼のヤング率 [Pa]
 
 float midiToHz(int note)
@@ -72,6 +81,11 @@ void Guitar::prepare(double sampleRate)
     contactEnvRelease_ = static_cast<float>(std::exp(-1.0 / (0.030 * sampleRate)));
     buzzRelease_ = static_cast<float>(std::exp(-1.0 / (kBuzzReleaseSec * sampleRate)));
     impactHpCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 500.0 / sampleRate));
+    for (int n = 0; n < kHumHarmonics; ++n) {
+        humHarmonicGain_[n] = std::pow(10.0f, kHumHarmonicDb[n] / 20.0f);
+        humHarmonicCos_[n] = std::cos(kHumHarmonicPhase[n]);
+        humHarmonicSin_[n] = std::sin(kHumHarmonicPhase[n]);
+    }
     for (auto& row : sensors_)
         for (auto& s : row)
             s.prepare(sampleRate);
@@ -444,6 +458,32 @@ void Guitar::updateControls()
     }
 }
 
+float Guitar::renderHumSample()
+{
+    // 電源周波数は ±0.05Hz 程度ゆっくりふらつく。たまに目標を変えて、そこへゆっくり近づける。
+    if ((clock_ & 0x3fffu) == 0) { // 約 0.3 秒ごと
+        humRng_ = humRng_ * 1664525u + 1013904223u;
+        humDriftTarget_ = 0.05f * (static_cast<float>(humRng_ >> 8) * (2.0f / 16777216.0f) - 1.0f);
+    }
+    humDriftHz_ += 1.0e-5f * (humDriftTarget_ - humDriftHz_);
+    humPhase_ += 2.0 * kPi * (params_.humFreqHz + humDriftHz_) / sampleRate_;
+    if (humPhase_ > 2.0 * kPi)
+        humPhase_ -= 2.0 * kPi;
+
+    // n 倍音 = (cos φ + i sin φ)^n。sin/cos を 8 回呼ぶ代わりに、複素数の掛け算を繰り返して作る。
+    const float c1 = static_cast<float>(std::cos(humPhase_));
+    const float s1 = static_cast<float>(std::sin(humPhase_));
+    float c = 1.0f, s = 0.0f, sum = 0.0f;
+    for (int n = 0; n < kHumHarmonics; ++n) {
+        const float cn = c * c1 - s * s1; // 1 つ上の倍音へ回す
+        s = c * s1 + s * c1;
+        c = cn;
+        // sin(nφ + θ) = sin(nφ)cosθ + cos(nφ)sinθ
+        sum += humHarmonicGain_[n] * (s * humHarmonicCos_[n] + c * humHarmonicSin_[n]);
+    }
+    return sum;
+}
+
 void Guitar::render(float* out, int numSamples)
 {
     for (int i = 0; i < numSamples; ++i) {
@@ -525,6 +565,16 @@ void Guitar::render(float* out, int numSamples)
         }
         for (float& e : emf)
             e *= kEmfVoltsPerUnit;
+
+        // ハム: 電源の磁界は 3 つのピックアップに同じように届くので、同じ信号を足して回路に通す。
+        // （実機のミドルは逆巻き逆磁極ではなかったようで、2・4 番でも打ち消されていなかった）
+        const float humTarget = params_.humLevel > 0.0f ? params_.humLevel * kHumVolts : 0.0f;
+        humGain_ += 0.001f * (humTarget - humGain_);
+        if (humGain_ > 1.0e-9f) {
+            const float hum = humGain_ * renderHumSample();
+            for (float& e : emf)
+                e += hum;
+        }
 
         // 回路を通して、ケーブルの先の電圧 [V] を出力（0 dBFS = 1V）
         out[i] = circuit_.process(emf);

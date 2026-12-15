@@ -33,7 +33,12 @@ private:
 
     PhisGuitarProcessor& processor_;
     std::array<Knob, 17> knobs_;
-    std::array<Knob, 9> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力
+    std::array<Knob, 10> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + ハム
+
+    // ハムの周波数（50 / 60Hz）
+    juce::ComboBox humFreq_;
+    juce::Label humFreqLabel_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> humFreqAttachment_;
 
     // ピックアップセレクター（5 択）はドロップダウンで
     juce::ComboBox selector_;

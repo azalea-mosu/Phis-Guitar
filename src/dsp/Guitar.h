@@ -52,6 +52,11 @@ struct GuitarParams {
     float fretBuzz = 0.65f;          // 0..1 フレットへの当たりやすさ（弦高の低さ）。0 で当たらない。0.65 で実機の 6 弦に近い
     float muteTouch = 0.6f;          // 0..1 左手の指が弦に触れる強さ（小さいほど節以外の倍音も残る。参照音源と聴き比べて 0.6）
     int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
+
+    // ---- ノイズ ----
+    // ハム: 電源（蛍光灯・アンプ・PC など）の磁界をコイルが拾う音。0 で無し、0.5 で実機の録音と同じくらい。
+    float humLevel = 0.0f;           // 0..1
+    int humFreqHz = 50;              // 電源周波数: 東日本 50Hz / 西日本 60Hz
 };
 
 // 弦 1 本の物理的な仕様。非調和性係数 B と張力変化の計算に使う。
@@ -175,6 +180,17 @@ private:
     bool sustain_ = false;
     int lastString_ = -1;
     std::uint32_t pluckCounter_ = 0;
+
+    // ハム（電源ノイズ）の状態
+    double humPhase_ = 0.0;      // 基本波の位相 [ラジアン]
+    float humDriftHz_ = 0.0f;    // 電源周波数のゆらぎ（ゆっくり動く）
+    float humDriftTarget_ = 0.0f;
+    float humGain_ = 0.0f;       // 今の大きさ（つまみを急に回してもプチッとしないよう滑らかに）
+    std::uint32_t humRng_ = 12345u;
+    std::array<float, 8> humHarmonicGain_ {}; // 倍音ごとの振幅（dB を倍率にしたもの）と位相の cos / sin
+    std::array<float, 8> humHarmonicCos_ {};
+    std::array<float, 8> humHarmonicSin_ {};
+    float renderHumSample(); // ハム 1 サンプル分（倍音を足したもの、第 5 倍音の振幅 = 1）
 };
 
 } // namespace phis

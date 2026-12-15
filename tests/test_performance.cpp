@@ -5,6 +5,7 @@
 //   3. レガート: 押さえたまま弾いた音は同じ弦で鳴り、離すと前の音へ戻る
 //   4. パームミュート: 減衰がはっきり速くなる
 //   5. 弦指定モード: MIDI チャンネルで弦が決まる
+//   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
 
@@ -232,6 +233,40 @@ void testTouchHarmonics()
 
 } // namespace
 
+// x の周波数 f の成分の振幅（1 点だけの DFT）
+double toneAmp(const std::vector<float>& x, double from, double to, double f)
+{
+    std::complex<double> acc {};
+    const auto a = static_cast<std::size_t>(from * kFs);
+    const auto b = static_cast<std::size_t>(to * kFs);
+    for (std::size_t i = a; i < b; ++i)
+        acc += static_cast<double>(x[i]) * std::polar(1.0, -2.0 * 3.14159265358979 * f * static_cast<double>(i) / kFs);
+    return 2.0 * std::abs(acc) / static_cast<double>(b - a);
+}
+
+void testHum()
+{
+    std::printf("hum\n");
+    phis::GuitarParams p;
+    std::vector<float> quiet;
+    auto off = makeGuitar(p);
+    run(off, 0.5, &quiet);
+    check(*std::max_element(quiet.begin(), quiet.end()) == 0.0f
+          && *std::min_element(quiet.begin(), quiet.end()) == 0.0f, "hum 0 -> silent");
+
+    for (const int hz : { 50, 60 }) {
+        p.humLevel = 0.5f;
+        p.humFreqHz = hz;
+        auto g = makeGuitar(p);
+        std::vector<float> x;
+        run(g, 1.5, &x);
+        const double fifth = toneAmp(x, 0.5, 1.5, 5.0 * hz);
+        // 比べる相手はもう一方の第 5 倍音（300Hz は 50Hz の第 6 倍音でもあるので、差は -25dB ほど）
+        const double other = toneAmp(x, 0.5, 1.5, 5.0 * (hz == 50 ? 60 : 50));
+        check(fifth > 1e-5 && fifth > 10.0 * other, hz == 50 ? "50Hz -> 250Hz harmonic" : "60Hz -> 300Hz harmonic");
+    }
+}
+
 int main()
 {
     testTensionGlide();
@@ -240,6 +275,7 @@ int main()
     testPalmMute();
     testChannelMode();
     testTouchHarmonics();
+    testHum();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }
