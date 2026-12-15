@@ -10,6 +10,20 @@ namespace {
 // 起電力の大きさの換算: 内部の速度の単位 → ボルト。
 // 強めのストロークで出力のピークが数百 mV になるよう、実測で合わせた値。
 constexpr float kEmfVoltsPerUnit = 0.15f;
+
+// ---- フレットへの当たり（ビビり）----
+// 弦が大きく振れると、指板側（ピックアップと同じ下向き）にあるフレットに当たる。
+// 当たると振動が押し戻され、その度に細かいパルスが生まれて、倍音の間を埋める「ザラッ」とした音になる。
+// 実機の 6 弦開放では、振幅の大きい最初の数秒だけ倍音がぼやけ、うなりで振幅が膨らむたびに強まっていた。
+// 当たる点: 振動長のブリッジから 45% のところ（開放なら 14 フレットあたり）。
+constexpr float kContactRatio = 0.45f;
+// 当たった瞬間の「カチッ」: ぶつかる速さに比例したノイズを、約 1ms で減衰させながらピックアップの信号に足す。
+// 押し戻しだけだと毎周期同じ形のひずみ（倍音）にしかならないが、衝突音は毎回ばらばらなので
+// 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
+// 弦のループに戻すと、衝突音で弦がさらに揺れて次の衝突を呼び、暴走したので外に出している。
+// （そのため弦の振動そのものは変わらない。フレットで振幅が頭打ちになる効果は入っていない）
+constexpr float kImpactGain = 1.0f;
+constexpr float kImpactDecaySec = 0.001f;
 // 変位の換算: 6 弦開放を最強で弾いたとき、ネック位置での振幅が約 0.8mm になるよう合わせた値
 // （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
 constexpr float kMmPerUnitAt48k = 0.0115f;
@@ -51,6 +65,11 @@ DecayParams decayFrom(const GuitarParams& p)
 void Guitar::prepare(double sampleRate)
 {
     sampleRate_ = sampleRate;
+    contactLeak_ = static_cast<float>(std::exp(-2.0 * kPi * 5.0 / sampleRate)); // 5Hz 以下を逃がす積分
+    impactDecay_ = static_cast<float>(std::exp(-1.0 / (kImpactDecaySec * sampleRate)));
+    contactSmooth_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 1000.0 / sampleRate));
+    contactEnvRelease_ = static_cast<float>(std::exp(-1.0 / (0.030 * sampleRate)));
+    impactHpCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 500.0 / sampleRate));
     for (auto& row : sensors_)
         for (auto& s : row)
             s.prepare(sampleRate);
@@ -94,6 +113,17 @@ void Guitar::setParams(const GuitarParams& params)
     params_ = params;
     magnetic_.heightMm = params_.pickupHeightMm;
     circuit_.setControls(params_.controls);
+    // フレットとの隙間（Fret Buzz 0 は当たらない、0→1 で 0.65mm → 0.065mm）。
+    // 弦高は高音弦ほど少し低くしてあるのが普通なので、1 弦側を 15% 狭くする。
+    // 参考: ベロシティ 0.8 の 6 弦開放で、当たる点の振れ幅は 弾いた直後 0.67mm、0.5 秒 0.45mm、
+    // 1〜3 秒 0.3〜0.37mm（うなりで上下）、4 秒以降 0.15〜0.22mm。
+    // 実機の「もや」は 0.5〜2.5 秒で強く 4.5 秒で弱まっていたので、隙間 0.3mm 前後が実機に近い（Fret Buzz 0.65）。
+    for (std::size_t s = 0; s < strings_.size(); ++s) {
+        const float action = 1.0f - 0.03f * static_cast<float>(s);
+        contactClearanceMm_[s] = params_.fretBuzz <= 0.0f
+            ? 1.0e6f // 当たらない
+            : 0.65f * (1.0f - 0.9f * std::clamp(params_.fretBuzz, 0.0f, 1.0f)) * action;
+    }
     for (std::size_t s = 0; s < strings_.size(); ++s)
         for (std::size_t k = 0; k < kNumPickups; ++k) // dB → 倍率: 10^(dB/20)
             sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k]) / 20.0f);
@@ -316,6 +346,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     st.velocity = velocity;
     st.pendingRelease = false;
     st.lastNoteOn = clock_;
+    st.contactPeakMm = 0.0f;
     lastString_ = s;
 }
 
@@ -435,9 +466,52 @@ void Guitar::render(float* out, int numSamples)
             // そこで全ピックアップの「真ん中」を同じ時刻 center にそろえて読む:
             //   y[n - (center - τ/2)] - y[n - (center + τ/2)]
             const float center = 2.0f + 0.5f * state_[s].maxPickupRatio * period;
+            // フレットに当たる点の変位（その点の速度を積分）。隙間を超えたら衝突音を出す。
+            // 弦を押し戻す力も入れてみたが、遅れて効くため逆に振動を大きくして暴走したので、
+            // 弦の動きには手を加えず、衝突音だけをピックアップの信号に足している。
+            float buzz = 0.0f;
+            {
+                auto& st = state_[s];
+                const float vc = str.tap(2.0f) - str.tap(2.0f + kContactRatio * period);
+                st.contactDisp = contactLeak_ * st.contactDisp + vc;
+                const float mm = st.contactDisp * magnetic_.mmPerUnit; // 正 = 指板（フレット）へ近づく向き
+                st.contactPeakMm = std::max(st.contactPeakMm, mm);
+                // 衝突の判定とぶつかる速さは、滑らかにした変位で測る（細かい揺れで何度も判定しないように）
+                st.contactSmoothMm += contactSmooth_ * (mm - st.contactSmoothMm);
+                if (st.impactHold > 0)
+                    --st.impactHold;
+                // 当たり方は「振れ幅が隙間をどれだけ超えたか」でなめらかに決める。
+                // 隙間ちょうどで出る・出ないを切り替えると、うなりで振幅が少し上下するだけで
+                // 衝突音が急に現れたり消えたりした（実機では振幅に応じてじわじわ変わる）。
+                // 振れ幅 A は変位のピーク（30ms でゆっくり下がる）。
+                st.contactEnvMm = std::max(st.contactSmoothMm, st.contactEnvMm * contactEnvRelease_);
+                const float c = contactClearanceMm_[s];
+                // 振れ幅 A の正弦波が高さ c のフレットに当たる速さは  ω·√(A² − c²)（A ≤ c なら当たらない）。
+                // ちょうど超えたところでは 0 から始まるので、急に現れない。
+                // 実際には高さの少しずつ違う何本かのフレットに当たるので、隙間を 0.8〜1.2 倍の 4 通りにして平均する。
+                // 1 通りだと、振幅が隙間を下回った瞬間にぷつっと消えてしまった（実機は 1 秒ほどかけて消える）。
+                const float A = st.contactEnvMm;
+                float level = 0.0f;
+                for (const float k : { 0.8f, 0.93f, 1.07f, 1.2f })
+                    level += 0.25f * std::sqrt(std::max(0.0f, A * A - k * k * c * c));
+                // 1 周期に 1 回、振れきったところ（フレットに一番近づいたところ）で衝突音を出す
+                if (st.impactHold == 0 && st.contactSmoothMm > 0.9f * st.contactEnvMm && level > 0.0f) {
+                    const float speed = level * 2.0f * static_cast<float>(kPi) / period; // ω·√(A² − c²) [mm/サンプル]
+                    st.impactAmp += kImpactGain * speed / magnetic_.mmPerUnit;
+                    st.impactHold = static_cast<int>(0.8f * period);
+                }
+                buzz = 0.0f;
+                if (st.impactAmp > 1e-7f) {
+                    st.impactRng = st.impactRng * 1664525u + 1013904223u; // 簡単な乱数
+                    const float noise = st.impactAmp * static_cast<float>(static_cast<std::int32_t>(st.impactRng)) * (1.0f / 2147483648.0f);
+                    st.impactHp += impactHpCoef_ * (noise - st.impactHp); // 低域（500Hz 以下）を取り除く
+                    buzz = noise - st.impactHp;
+                    st.impactAmp *= impactDecay_;
+                }
+            }
             for (std::size_t k = 0; k < kNumPickups; ++k) {
                 const float half = 0.5f * state_[s].pickupRatio[k] * period;
-                const float velocity = str.tap(center - half) - str.tap(center + half) + str.directVelocity();
+                const float velocity = str.tap(center - half) - str.tap(center + half) + str.directVelocity() + buzz;
                 emf[k] += sensorGain_[s][k] * sensors_[s][k].process(velocity, magnetic_);
             }
         }

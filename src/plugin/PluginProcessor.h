@@ -90,6 +90,7 @@ private:
     std::atomic<float>* bendRangeParam_ = nullptr;
     std::atomic<float>* legatoParam_ = nullptr;
     std::atomic<float>* stringModeParam_ = nullptr;
+    std::atomic<float>* fretBuzzParam_ = nullptr;
     std::atomic<float>* pickupLevelParam_[3] {};  // ブリッジ, ミドル, ネック
     std::atomic<float>* stringLevelParam_[6] {};  // 6 弦 → 1 弦
 

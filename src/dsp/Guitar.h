@@ -49,6 +49,7 @@ struct GuitarParams {
     float bendRangeSemitones = 2.0f; // ピッチベンド最大時
     bool autoLegato = true;          // 押さえたまま弾いた音をハンマリング/プリングにする
     int muteHand = 0;                // 鍵盤を離したとき: 0 = 左手の指（フレット側）, 1 = 右手の手のひら（ブリッジ側）
+    float fretBuzz = 0.65f;          // 0..1 フレットへの当たりやすさ（弦高の低さ）。0 で当たらない。0.65 で実機の 6 弦に近い
     float muteTouch = 0.6f;          // 0..1 左手の指が弦に触れる強さ（小さいほど節以外の倍音も残る。参照音源と聴き比べて 0.6）
     int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
 };
@@ -86,6 +87,9 @@ public:
     int activeStringCount() const;
     float stringPitchRatio(int stringIndex) const { return strings_[static_cast<std::size_t>(stringIndex)].currentPitchRatio(); }
     int stringOfLastNote() const { return lastString_; }
+    // テスト用: フレットに当たる点の最大変位 [mm]（noteOn でリセット）
+    float contactPeakMm(int stringIndex) const { return state_[static_cast<std::size_t>(stringIndex)].contactPeakMm; }
+    void resetContactPeaks() { for (auto& st : state_) st.contactPeakMm = 0.0f; }
 
 private:
     // 弦ごとの演奏状態
@@ -99,6 +103,14 @@ private:
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
         std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
         float maxPickupRatio = 0.0f;                   // その中で一番ナット寄り（ネック）の値
+        float contactDisp = 0.0f;                      // フレットに当たる点の変位（速度を積分）
+        float contactPeakMm = 0.0f;                    // 確認用: その点の最大変位 [mm]
+        float contactSmoothMm = 0.0f;                  // 変位を 1kHz で滑らかにしたもの（衝突音で暴走しないよう判定に使う）
+        int impactHold = 0;                            // 次の衝突音まで待つサンプル数（1 周期に 1 回まで）
+        float contactEnvMm = 0.0f;                     // フレットに当たる点の振れ幅（ピーク）
+        float impactAmp = 0.0f;                        // 衝突音（減衰するノイズ）の今の大きさ
+        std::uint32_t impactRng = 1;
+        float impactHp = 0.0f;                         // 衝突音の低域を削るハイパスの状態
     };
 
     int chooseString(int midiNote) const;
@@ -143,7 +155,13 @@ private:
     StratCircuit circuit_;
 
     GuitarParams params_;
-    std::array<std::array<float, kNumPickups>, kNumStrings> sensorGain_ {}; // 上の dB を掛け算の倍率にしたもの
+    std::array<std::array<float, kNumPickups>, kNumStrings> sensorGain_ {};
+    std::array<float, kNumStrings> contactClearanceMm_ {}; // フレットに当たる点での弦とフレットの隙間 [mm]
+    float contactLeak_ = 0.9995f;
+    float impactDecay_ = 0.98f;
+    float contactSmooth_ = 0.1f;
+    float contactEnvRelease_ = 0.999f;
+    float impactHpCoef_ = 0.07f; // 上の dB を掛け算の倍率にしたもの
     double sampleRate_ = 48000.0;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数

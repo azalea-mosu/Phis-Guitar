@@ -24,6 +24,7 @@ constexpr const char* vibratoRate = "vibratoRate";
 constexpr const char* bendRange = "bendRange";
 constexpr const char* legato = "legato";
 constexpr const char* stringMode = "stringMode";
+constexpr const char* fretBuzz = "fretBuzz";
 constexpr const char* pickupLevel[3] = { "bridgeLevel", "middleLevel", "neckLevel" };
 constexpr const char* stringLevel[6] = { "str6Level", "str5Level", "str4Level", "str3Level", "str2Level", "str1Level" };
 } // namespace ids
@@ -52,6 +53,7 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     bendRangeParam_ = apvts.getRawParameterValue(ids::bendRange);
     legatoParam_ = apvts.getRawParameterValue(ids::legato);
     stringModeParam_ = apvts.getRawParameterValue(ids::stringMode);
+    fretBuzzParam_ = apvts.getRawParameterValue(ids::fretBuzz);
     for (int k = 0; k < 3; ++k)
         pickupLevelParam_[k] = apvts.getRawParameterValue(ids::pickupLevel[k]);
     for (int s = 0; s < 6; ++s)
@@ -129,6 +131,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     layout.add(std::make_unique<AudioParameterBool>(ParameterID { ids::legato, 1 }, "Auto Legato", true));
     layout.add(std::make_unique<AudioParameterChoice>(
         ParameterID { ids::stringMode, 1 }, "String Select", StringArray { "Auto", "MIDI Channel" }, 0));
+
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::fretBuzz, 1 }, "Fret Buzz",
+        NormalisableRange<float>(0.0f, 1.0f, 0.001f), phis::GuitarParams {}.fretBuzz));
 
     // ピックアップごと・弦ごとの出力。初期値は GuitarParams の値（実機の録音から）を使う
     {
@@ -246,6 +252,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.bendRangeSemitones = bendRangeParam_->load();
     params.autoLegato = legatoParam_->load() > 0.5f;
     params.stringMode = static_cast<int>(stringModeParam_->load());
+    params.fretBuzz = fretBuzzParam_->load();
     for (std::size_t k = 0; k < 3; ++k)
         params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
     for (std::size_t s = 0; s < 6; ++s)
