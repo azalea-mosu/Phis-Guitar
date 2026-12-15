@@ -200,6 +200,12 @@ private:
     DecayParams decay_;
     float palmMute_ = 0.0f;
     FrettedLoss fretted_;
+    // ピックの擦れ音（強く弾いたときだけ出る、倍音にならない短い雑音）
+    float pickNoiseAmp_ = 0.0f;
+    float pickNoiseDecay_ = 0.0f;
+    float pickNoiseHp_ = 0.0f, pickNoiseLp_ = 0.0f;
+    float pickNoiseHpCoef_ = 0.0f, pickNoiseLpCoef_ = 0.0f;
+    std::uint32_t pickNoiseRng_ = 1;
     float horizontalLpCoef_ = 1.0f; // 横の励振のローパス（1 = 素通し）
     float horizontalLpState_ = 0.0f;
     bool released_ = false;
