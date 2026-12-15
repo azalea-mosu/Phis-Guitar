@@ -20,7 +20,8 @@ jobs:
         run: cmake -S . -B build -A x64
 
       - name: Build
-        run: cmake --build build --config Release --parallel --target PhisGuitar_VST3 PhisGuitar_Standalone phis_render phis_tests
+        # 全ターゲット（プラグイン、ツール、テスト）をビルド。テストを追加しても漏れない
+        run: cmake --build build --config Release --parallel
 
       - name: Test (DSP)
         run: ctest --test-dir build -C Release --output-on-failure
