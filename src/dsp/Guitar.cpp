@@ -22,6 +22,13 @@ constexpr float kContactRatio = 0.45f;
 // 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
 // 弦のループに戻すと、衝突音で弦がさらに揺れて次の衝突を呼び、暴走したので外に出している。
 // （そのため弦の振動そのものは変わらない。フレットで振幅が頭打ちになる効果は入っていない）
+// 押弦したときに指とフレットで余分に速く減衰する量（1/T60 に足す値 [1/秒]）。
+// 実機の押弦（ネック PU、5・7・12 フレット）の帯域ごとの減衰を、開放弦のカーブと比べて求めた。
+constexpr float kFrettedLossRate = 0.05f;
+// 押弦したときに高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]。6 弦 → 1 弦。
+// 太めの弦（5・4・3 弦）で大きく、細い 2・1 弦はほぼ 0 だった。6 弦は 5・7F がビビりの音で測れず、12F の値。
+constexpr float kFrettedHighDb[6] = { 0.05f, 0.06f, 0.08f, 0.055f, 0.005f, 0.0f };
+
 // 巻弦の高域の追加の減衰（8kHz での 1/T60 に足す量）。6 弦 → 4 弦。
 // 実機の 5 弦（5.5kHz で T60 約 1.1 秒、7.7kHz で約 0.6 秒）に合わせた。4 弦は巻線が細く、ずっと少なかった。
 // 6 弦は録音のビビりの音で測れなかったので 5 弦と同じにしてある。
@@ -283,6 +290,7 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
     const int fret = midiNote - specs_[si].openNote;
     if (fret > 0)
         handFret_ = fret;
+    strings_[si].setFrettedLoss(fret > 0 ? kFrettedLossRate : 0.0f, fret > 0 ? kFrettedHighDb[si] : 0.0f);
     strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
     setFretGeometry(stringIndex, fret);
 }
@@ -353,6 +361,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
 
     const bool wasActive = strings_[si].isActive();
+    strings_[si].setFrettedLoss(fret > 0 ? kFrettedLossRate : 0.0f, fret > 0 ? kFrettedHighDb[si] : 0.0f);
     strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, nextSeed(s));
     setFretGeometry(s, fret);
     for (auto& sensor : sensors_[si]) {

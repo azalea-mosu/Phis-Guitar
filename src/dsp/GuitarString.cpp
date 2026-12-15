@@ -245,14 +245,31 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // 1 次の損失フィルタでは 5kHz から急に曲がる形を作れない（無理に合わせると中域まで速く消えた）ので、
     // 高域だけを削る FIR を別に入れる。1 周あたりの削る量 = 足したい減衰の速さ / 1 秒あたりの周回数。
     pol.hfH = 0.0f;
-    if (decay_.woundHighLoss > 0.0f) {
+    // 押弦したときは、代わりに「指とフレットでの 1 周あたりの高域の損失」を使う（下）。
+    if (frettedLossRate_ > 0.0f) {
+        // 実機の押弦の 1.5〜4kHz の倍音は、弾いた直後 1 秒で測ると、太めの弦（5・4・3 弦、12F の 6 弦）で
+        // モデルより 1 周あたり 0.03〜0.1dB 余分に失われていた（細い 2・1 弦はほぼ 0）。
+        // 1 周ごとに失う量なので、周回の多い高いフレットほど 1 秒あたりは速く消える
+        // （12F の 4 弦では 1kHz より上の倍音が 0.3 秒ほどで消えた）。
+        // 太く硬い弦が押さえた指のそばで曲げられるときに、高域が吸われると考えられる。
+        const double w = 2.0 * kPi * 2500.0 / fs;
+        const double h = (1.0 - std::pow(10.0, -frettedHighDb_ / 20.0)) / (2.0 * (1.0 - std::cos(w)));
+        pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
+    } else if (decay_.woundHighLoss > 0.0f) {
         const double extra = decay_.woundHighLoss * r4k * 3.0; // Damping 標準（4kHz の T60 ≈ 3 秒）で 1 倍
         const double lossDb = 60.0 * extra / f;                 // 8kHz での 1 周あたりの減衰 [dB]
         const double w8 = 2.0 * kPi * std::min(8000.0, 0.4 * fs) / fs;
         const double h = (1.0 - std::pow(10.0, -lossDb / 20.0)) / (2.0 * (1.0 - std::cos(w8)));
         pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
     }
-    double t60Low = 1.0 / rate(f);   // この弦の基音の T60
+    // ---- 押弦: 指とフレットでの損失 ----
+    // 実機の押弦（5・7・12 フレット）は、同じ周波数の開放弦より速く消えていた。
+    // 帯域ごとに比べると、減衰の速さ 1/T60 に「どの周波数でもほぼ同じ量（約 0.05/秒）」を足した形だった
+    //   例: 120Hz  開放のカーブ 31 秒 → 押弦 13 秒、480Hz  12.8 → 8.5 秒、3.8kHz  3.1 → 2.4〜3.4 秒
+    // どの倍音にも同じ量を足すのは、ループの音量を 1 周ごとに一定の割合で下げるのと同じなので、
+    // 損失フィルタの形はくずれない（一部の帯域だけに足すと、フィルタの形に引っ張られて他の帯域までずれた）。
+    auto rateFretted = [&](double hz) { return rate(hz) + frettedLossRate_; };
+    double t60Low = 1.0 / rateFretted(f);   // この弦の基音の T60
     double t60High = 1.0 / rate(fs4k);
     bool fixedCurve = false; // ミュート中などは 2 点（低域・高域）だけで決める
 
@@ -291,7 +308,7 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         // かえって 1〜2kHz が長く残った）。FIR は 4kHz 以下ではほとんど効かないので、ずれは小さい。
         const double fMid = std::sqrt(f * fw1);
         const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
-        const double g[3] { perPeriod(1.0 / rate(f)), perPeriod(1.0 / rate(fMid)), perPeriod(1.0 / rate(fw1)) };
+        const double g[3] { perPeriod(1.0 / rateFretted(f)), perPeriod(1.0 / rateFretted(fMid)), perPeriod(1.0 / rateFretted(fw1)) };
         c = LossFilter::design(w, g);
     }
     pol.lossTarget = c;
