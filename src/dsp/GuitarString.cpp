@@ -39,7 +39,6 @@ constexpr float kMuteTickGain = 0.03f;   // 弦の振幅（RMS）に対する倍
 constexpr float kMuteThumpGain = 0.5f;
 
 // 指が触れたまま浮くとき（ハーモニクスが残る）
-constexpr float kTouchDamping = 0.5f;     // 指が波を吸収する強さ（弦の特性インピーダンスに対する比）
 constexpr float kTouchSec = 0.25f;        // 指が触れている時間。その後は完全に止める
 constexpr float kTouchReleaseT60 = 0.5f;  // 触れている間のループ全体の減衰（主な減衰は指が担う）
 constexpr float kTouchReleaseT60High = 0.15f;
@@ -198,6 +197,8 @@ void GuitarString::reset()
     muteThumpPos_ = muteThumpLength_ = 0;
     thump_ = 0.0f;
     touchActive_ = false;
+    for (auto& pol : pol_)
+        pol.touchM = 0;
     envelope_ = 0.0f;
     meanSquare_ = 0.0f;
     active_ = false;
@@ -339,6 +340,8 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     rng_ = seed != 0 ? seed : 1;
     released_ = false;
     touchActive_ = false;
+    for (auto& pol : pol_)
+        pol.touchM = 0;
 
     // 縦と横の周波数の差（毎回少しばらつく）。2 つの重み付き平均が目標の音程になるよう、
     // 主に聞こえる縦を少し下、横を上に置く
@@ -382,6 +385,8 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     rng_ = seed != 0 ? seed : 1;
     released_ = false;
     touchActive_ = false;
+    for (auto& pol : pol_)
+        pol.touchM = 0;
 
     // フレットが変わる = 振動する長さが一瞬で変わる。遅延も一気に切り替える。
     setFret(frequencyHz, inharmonicity);
@@ -411,12 +416,27 @@ void GuitarString::release(float muteNoise, const ReleaseTouch& touch)
     if (touch.touchFromBridge > 0.0f) {
         touchActive_ = true;
         touchFromBridge_ = std::clamp(touch.touchFromBridge, 0.02f, 0.98f);
-        touchGain_ = 1.0f / (1.0f + kTouchDamping);
+        touchStrength_ = std::clamp(touch.damping, 0.0f, 1.0f);
         touchRemaining_ = static_cast<int>(kTouchSec * sampleRate_);
     }
     if (touch.openFrequency > 0.0f && touch.openFrequency < frequency_) {
         setFret(touch.openFrequency, touch.openInharmonicity, false); // 損失は急に変えない（クリック防止）
         updatePitch(false);
+    }
+    if (touchActive_) {
+        // ---- 触れた点 = ループの中の櫛形フィルタ ----
+        // 位置 d に触れると、n 倍音は sin²(π n d / L) に比例して吸収される（d が節なら 0）。
+        // これは  x' = (1 - g/2)·x[t] + (g/2)·x[t - M]  （M = 触れた点から近い端までの往復の時間）
+        // と同じ形になる: 節の倍音では x[t - M] が x[t] と同じ位相なので、まったく減らない。
+        // 遅延線の中の 1 点を書き換える方法と違い、フィルタの遅れがどこにあっても、
+        // ブリッジ近く（手のひら）にもナット近く（フレットの指）にも触れられる。
+        const double nearEnd = std::min(touchFromBridge_, 1.0f - touchFromBridge_);
+        const auto M = static_cast<std::size_t>(nearEnd * sampleRate_ / frequency_ + 0.5);
+        for (auto& pol : pol_) {
+            // loopDelay はまだ押さえていた短い長さから開放弦へ伸びている途中なので、バッファの大きさで制限する
+            pol.touchM = std::clamp<std::size_t>(M, 1, pol.delay.capacity() - 1);
+            pol.touchG = touchStrength_;
+        }
     }
 
     // ---- ミュートのノイズ ----
@@ -502,33 +522,11 @@ float GuitarString::process()
     const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
     history_.write(out);
 
-    // ---- 指が触れている点（ダンパー）----
-    // ループの中で、ブリッジから右へ進む波は位置 d、ナットで反射して戻る波は位置 P - d で指の点を通る。
-    // その 2 つを同時に取り出し、指に吸収されたあとの値に書き換える。
-    //   接点の速度 vj = (右向き + 左向き) / (1 + 吸収)
-    //   通り抜ける波 = vj - 反対から来た波
-    // 節の倍音は接点で右向きと左向きが打ち消し合う（vj = 0）ので、吸収されない。
-    // ループにはナットでの反射（符号反転）が 1 回含まれるので、戻りの波は符号を反転して扱う。
-    if (touchActive_) {
+    if (touchActive_ && --touchRemaining_ <= 0) {
+        touchActive_ = false; // 指を完全に押し当てて止める
         for (auto& pol : pol_) {
-            const float P = static_cast<float>(sampleRate_ / ((frequency_ + pol.detuneHz) * currentRatio_));
-            const auto i1 = static_cast<std::size_t>(touchFromBridge_ * P * 0.5f + 0.5f);
-            const auto i2 = static_cast<std::size_t>(P - touchFromBridge_ * P * 0.5f + 0.5f);
-            if (i1 < 1 || static_cast<float>(i2) + 4.0f > pol.loopDelay)
-                continue; // 接点がフィルタの中に入る位置（ブリッジのごく近く）は扱わない
-            float& right = pol.delay.at(i1);
-            float& leftStored = pol.delay.at(i2);
-            const float left = -leftStored;
-            const float vj = (right + left) * touchGain_;
-            const float rightOut = vj - left;
-            const float leftOut = vj - right;
-            right = rightOut;
-            leftStored = -leftOut;
-        }
-        if (--touchRemaining_ <= 0) {
-            touchActive_ = false; // 指を完全に押し当てて止める
-            for (auto& pol : pol_)
-                configureLoss(pol);
+            pol.touchM = 0;
+            configureLoss(pol);
         }
     }
 

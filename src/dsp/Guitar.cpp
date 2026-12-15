@@ -107,12 +107,25 @@ void Guitar::muteString(int stringIndex, int fret)
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     ReleaseTouch touch;
+    const double jitterUnit = static_cast<double>(nextSeed(stringIndex) % 1000) / 500.0 - 1.0; // -1..1
+
+    if (params_.muteHand == 1) {
+        // 右手の手のひらの側面がブリッジ近く（約 25mm ± 8mm）に触れる。左手は押さえたままなので長さは変わらない。
+        // 触れた点が節になる高い倍音（ブリッジから 25mm なら弦長の約 1/26 → 26 倍音あたり）が残る。
+        const double vibratingMm = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0);
+        touch.touchFromBridge = static_cast<float>((25.0 + 8.0 * jitterUnit) / vibratingMm);
+        touch.damping = 0.9f; // 手のひらは指先より広く、強く吸収する
+        strings_[si].release(1.0f, touch);
+        return;
+    }
+
     // 指が触れる位置: 押さえていたフレットのすぐ手前（ナット側に約 8mm）。
     // 開放弦を止めるときは、左手のいるフレットあたりの指が触れる。
     // フレット k はブリッジから L·2^(-k/12) の位置にある。
     const int touchFret = fret > 0 ? fret : handFret_;
-    const double jitter = 0.003 * (static_cast<double>(nextSeed(stringIndex) % 1000) / 500.0 - 1.0); // ±2mm
+    const double jitter = 0.003 * jitterUnit; // ±2mm
     touch.touchFromBridge = static_cast<float>(std::pow(2.0, -touchFret / 12.0) + 8.0 / (kScaleLengthM * 1000.0) + jitter);
+    touch.damping = 1.0f; // 0.5 だと基音が残りすぎた（ナット側 1/4 に触れると基音は sin² = 0.5 しか吸収されない）
     if (fret > 0) {
         // 指がフレットから離れると、弦はナットまでの開放弦の長さに戻る
         touch.openFrequency = midiToHz(specs_[si].openNote);

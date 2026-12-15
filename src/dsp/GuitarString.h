@@ -37,7 +37,8 @@ struct PluckParams {
 
 // ノートオフで指が弦に触れたまま浮くときの情報（ハーモニクスが残る）
 struct ReleaseTouch {
-    float touchFromBridge = 0.0f; // 指が触れる位置（ブリッジからの距離 / 開放弦の長さ）。0 = 触れない
+    float touchFromBridge = 0.0f; // 指が触れる位置（ブリッジからの距離 / 止めた後に振動する長さ）。0 = 触れない
+    float damping = 0.5f;         // 0..1 指が波を吸収する強さ（手のひらは指より強い）
     float openFrequency = 0.0f;   // 指がフレットから離れて鳴る開放弦の周波数。0 = 長さは変わらない
     float openInharmonicity = 0.0f;
 };
@@ -94,6 +95,7 @@ public:
     // テスト・解析用
     float dispersionCoefficient() const { return pol_[0].dispersion[0].a; }
     float currentPitchRatio() const { return currentRatio_; }
+    float loopDelaySamples() const { return pol_[0].loopDelay; } // 遅延線の部分の長さ（残りはフィルタの遅れ）
 
 private:
     // 1 つの振動方向ぶんのループ
@@ -107,6 +109,9 @@ private:
         // 1 サンプルで切り替えると弦の振幅が段差状に変わり、「プチッ」というクリックになる。
         float lossTargetB = 1.0f, lossTargetA = 0.0f;
         float coefSmooth = 0.01f;
+        // 弦に軽く触れた指・手のひら（櫛形フィルタで表す。touchM = 0 なら触れていない）
+        std::size_t touchM = 0;
+        float touchG = 0.0f;
 
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
@@ -122,6 +127,8 @@ private:
             loss.b += coefSmooth * (lossTargetB - loss.b);
             loss.a += coefSmooth * (lossTargetA - loss.a);
             x = loss.process(x);
+            if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
+                x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);
             const float out = x + input;
             delay.write(out);
             return out;
@@ -173,7 +180,7 @@ private:
     // 指が軽く触れている点（ダンパー）。触れた点が節になる倍音だけが残る
     bool touchActive_ = false;
     float touchFromBridge_ = 0.0f;
-    float touchGain_ = 1.0f;      // 1 / (1 + 指の吸収の強さ)
+    float touchStrength_ = 0.0f;  // 0..1 指が波を吸収する強さ
     int touchRemaining_ = 0;      // 指が完全に弦を止めるまでのサンプル数
 
     float envelope_ = 0.0f;
