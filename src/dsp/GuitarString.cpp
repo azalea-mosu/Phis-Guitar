@@ -75,7 +75,7 @@ constexpr float kVelocityToneOctaves = 6.0f;
 // 実機の強いピッキングでは、弾いた直後 40ms の 2〜6kHz に倍音の間を埋める雑音が出ていた
 // （倍音と雑音の比: 弱 25〜43dB、強 -1〜19dB）。弱いときはほとんど無いので、急に増える形（8 乗）にした。
 // 0.04 秒ほどで倍音だけに戻るので、弦のループには入れず、ピックアップに直接足す。
-constexpr float kPickNoiseGain = 15.0f;
+constexpr float kPickNoiseGain = 6.0f; // 測った値は 15 だったが、聞くと大きすぎたので約 -8dB
 constexpr float kPickNoiseExponent = 8.0f;
 constexpr float kPickNoiseDecaySec = 0.008f;
 constexpr float kPickNoiseHighpassHz = 1000.0f;
