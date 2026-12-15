@@ -71,15 +71,6 @@ constexpr float kVelocityRef = 0.8f;
 constexpr float kVelocityGainExponent = 1.0f;
 // ピックのローパスを、ベロシティ 1 あたり何オクターブ動かすか（以前の Brightness との合計とは別に足す）
 constexpr float kVelocityToneOctaves = 6.0f;
-// ピックの擦れ音: 大きさ = kPickNoiseGain × ベロシティ^kPickNoiseExponent。
-// 実機の強いピッキングでは、弾いた直後 40ms の 2〜6kHz に倍音の間を埋める雑音が出ていた
-// （倍音と雑音の比: 弱 25〜43dB、強 -1〜19dB）。弱いときはほとんど無いので、急に増える形（8 乗）にした。
-// 0.04 秒ほどで倍音だけに戻るので、弦のループには入れず、ピックアップに直接足す。
-constexpr float kPickNoiseGain = 6.0f; // 測った値は 15 だったが、聞くと大きすぎたので約 -8dB
-constexpr float kPickNoiseExponent = 8.0f;
-constexpr float kPickNoiseDecaySec = 0.008f;
-constexpr float kPickNoiseHighpassHz = 1000.0f;
-constexpr float kPickNoiseLowpassHz = 5000.0f;
 
 float nextNoise(std::uint32_t& state)
 {
@@ -238,7 +229,6 @@ void GuitarString::reset()
     muteTickPos_ = muteTickLength_ = 0;
     muteThumpPos_ = muteThumpLength_ = 0;
     thump_ = 0.0f;
-    pickNoiseAmp_ = 0.0f;
     touchActive_ = false;
     for (auto& pol : pol_)
         pol.touchM = 0;
@@ -557,16 +547,6 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
 
     buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
 
-    // ピックの擦れ音（ピックで弾いたときだけ。pushSec = 0 は指で動かしたとき）
-    if (p.pushSec > 0.0f) {
-        const auto fsf = static_cast<float>(sampleRate_);
-        pickNoiseAmp_ = kPickNoiseGain * std::pow(std::clamp(p.velocity, 0.0f, 1.0f), kPickNoiseExponent);
-        pickNoiseDecay_ = std::exp(-1.0f / (kPickNoiseDecaySec * fsf));
-        pickNoiseHpCoef_ = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * kPickNoiseHighpassHz / fsf);
-        pickNoiseLpCoef_ = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * std::min(kPickNoiseLowpassHz, 0.45f * fsf) / fsf);
-        pickNoiseHp_ = pickNoiseLp_ = 0.0f;
-        pickNoiseRng_ = rng_ ^ 0x9e3779b9u;
-    }
     excitationPos_ = 0;
     active_ = true;
     envelope_ = 1.0f;
@@ -596,16 +576,6 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     p.pushSec = 0.0f; // 指はピックのように弾かず、押さえたまま弦を動かす
     buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
 
-    // ピックの擦れ音（ピックで弾いたときだけ。pushSec = 0 は指で動かしたとき）
-    if (p.pushSec > 0.0f) {
-        const auto fsf = static_cast<float>(sampleRate_);
-        pickNoiseAmp_ = kPickNoiseGain * std::pow(std::clamp(p.velocity, 0.0f, 1.0f), kPickNoiseExponent);
-        pickNoiseDecay_ = std::exp(-1.0f / (kPickNoiseDecaySec * fsf));
-        pickNoiseHpCoef_ = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * kPickNoiseHighpassHz / fsf);
-        pickNoiseLpCoef_ = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * std::min(kPickNoiseLowpassHz, 0.45f * fsf) / fsf);
-        pickNoiseHp_ = pickNoiseLp_ = 0.0f;
-        pickNoiseRng_ = rng_ ^ 0x9e3779b9u;
-    }
     excitationPos_ = 0;
     envelope_ = std::max(envelope_, 0.5f);
 }
@@ -722,14 +692,6 @@ float GuitarString::process()
     if (muteTickPos_ < muteTickLength_)
         tick = muteTick_[muteTickPos_++];
     thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
-    if (pickNoiseAmp_ > 1.0e-7f) {
-        // 白色雑音 → 1kHz より下を取り除く → 5kHz より上を丸める。ピックアップに直接足す（thump_ と同じ道）
-        const float n = pickNoiseAmp_ * nextNoise(pickNoiseRng_);
-        pickNoiseHp_ += pickNoiseHpCoef_ * (n - pickNoiseHp_);
-        pickNoiseLp_ += pickNoiseLpCoef_ * ((n - pickNoiseHp_) - pickNoiseLp_);
-        thump_ += pickNoiseLp_;
-        pickNoiseAmp_ *= pickNoiseDecay_;
-    }
 
     const float v = pol_[0].process(input * polGain_[0] + tick);
     // 横に入る励振は、押弦のときローパスに通す（上の configureLoss の「遅い成分」の説明）
