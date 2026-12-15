@@ -37,8 +37,8 @@ struct PluckParams {
 
 // 弦の減衰特性
 struct DecayParams {
-    float sustainT60 = 8.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
-    float highFreqRatio = 0.063f; // 4kHz 付近の T60 = sustainT60 × この比
+    float sustainT60 = 12.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
+    float highFreqRatio = 0.042f; // 4kHz 付近の T60 = sustainT60 × この比
 };
 
 class GuitarString {
@@ -118,7 +118,7 @@ private:
     double sampleRate_ = 48000.0;
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
     float polGain_[2] { 1.0f, 0.0f }; // 励振の振り分け
-    float pickupWeight_[2] { 1.0f, 0.3f }; // ピックアップの感度
+    float pickupWeight_[2] { 1.0f, 0.18f }; // ピックアップの感度（磁石へ向かう縦方向が主）
 
     DelayLine history_; // 出力の履歴（ピックアップが弦の別の場所を見るため）
 

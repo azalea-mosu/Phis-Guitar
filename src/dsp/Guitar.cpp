@@ -38,8 +38,11 @@ DecayParams decayFrom(const GuitarParams& p)
 {
     DecayParams d;
     d.sustainT60 = p.sustainT60;
-    // damping 0 → 高域も基音と同じだけ響く / 1 → 高域は基音の約 3% の時間で消える
-    d.highFreqRatio = static_cast<float>(std::pow(10.0, -1.5 * p.damping));
+    // Sustain（低音の響き）と Damping（高域の消え方）を独立させる。
+    // 4kHz 付近の T60 [秒] = 8 × 10^(-1.5 × damping)  → damping 0.8 で約 0.5 秒、1 で約 0.25 秒。
+    // 比率で決めると、Sustain を伸ばしたとき高域まで長く残ってしまう。
+    const double highT60 = 8.0 * std::pow(10.0, -1.5 * p.damping);
+    d.highFreqRatio = static_cast<float>(highT60 / std::max(0.1f, p.sustainT60));
     return d;
 }
 

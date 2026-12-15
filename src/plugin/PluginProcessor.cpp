@@ -60,7 +60,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     // NormalisableRange(最小, 最大, 刻み, スキュー): スキュー < 1 だと小さい値側が細かく操作できる
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::sustain, 1 }, "Sustain",
-        NormalisableRange<float>(0.5f, 20.0f, 0.01f, 0.5f), 8.0f,
+        NormalisableRange<float>(0.5f, 30.0f, 0.01f, 0.5f), 12.0f,
         AudioParameterFloatAttributes().withLabel("s")));
 
     layout.add(std::make_unique<AudioParameterFloat>(

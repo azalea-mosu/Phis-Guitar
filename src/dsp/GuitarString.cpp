@@ -13,9 +13,10 @@ constexpr double kPi = 3.14159265358979323846;
 // ブリッジやナットの支え方が方向によって違うために起きる現象で、
 // 2 つが重なることで、うなりや「二段階の減衰」が生まれる。
 // 差はセントではなく Hz で決める（セントだと低音弦ではうなりが遅すぎて聞こえない）。
-//   差 = 0.3Hz + 周波数の 0.06%   → 6 弦開放で約 0.35Hz（約 3 秒周期のうなり）
-constexpr float kPolarizationSplitHz = 0.3f;
-constexpr float kPolarizationSplitRatio = 0.0006f;
+//   差 = 0.18Hz + 周波数の 0.036%   → 6 弦開放で約 0.21Hz（約 5 秒周期のうなり）
+// 実機の録音と比べて調整した。差が大きいと、弾いて 1〜2 秒で低音が大きく凹み「音が痩せる」。
+constexpr float kPolarizationSplitHz = 0.18f;
+constexpr float kPolarizationSplitRatio = 0.00036f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
 // ミュート（ノートオフ）時の減衰時間
@@ -313,8 +314,8 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     // 縦と横の周波数の差（毎回少しばらつく）。2 つの重み付き平均が目標の音程になるよう、
     // 主に聞こえる縦を少し下、横を上に置く
     const float split = (kPolarizationSplitHz + kPolarizationSplitRatio * frequencyHz) * (1.0f + 0.3f * nextNoise(rng_));
-    pol_[0].detuneHz = -0.2f * split;
-    pol_[1].detuneHz = 0.8f * split;
+    pol_[0].detuneHz = -0.11f * split;
+    pol_[1].detuneHz = 0.89f * split;
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
 
