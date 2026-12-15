@@ -93,6 +93,7 @@ private:
     int findLegatoString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;
     float pickPositionFor(int stringIndex, int fret) const;
+    void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
     void setFretGeometry(int stringIndex, int fret);
     void playLegato(int stringIndex, int midiNote, float strength);
     void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
@@ -131,6 +132,7 @@ private:
 
     GuitarParams params_;
     double sampleRate_ = 48000.0;
+    int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;
     int controlCounter_ = 0;

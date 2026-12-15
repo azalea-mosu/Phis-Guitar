@@ -38,6 +38,9 @@ public:
         writePos_ = (writePos_ + 1) & mask_;
     }
 
+    // delay サンプル前に書いた値を直接書き換えるための参照（弦の途中に触れた指の計算に使う）
+    float& at(std::size_t delay) { return buffer_[(writePos_ - delay) & mask_]; }
+
     // delay サンプル前に書いた値を読む（整数遅延, delay >= 1）
     float readInt(std::size_t delay) const { return buffer_[(writePos_ - delay) & mask_]; }
 

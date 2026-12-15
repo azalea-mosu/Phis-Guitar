@@ -35,6 +35,13 @@ struct PluckParams {
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
 };
 
+// ノートオフで指が弦に触れたまま浮くときの情報（ハーモニクスが残る）
+struct ReleaseTouch {
+    float touchFromBridge = 0.0f; // 指が触れる位置（ブリッジからの距離 / 開放弦の長さ）。0 = 触れない
+    float openFrequency = 0.0f;   // 指がフレットから離れて鳴る開放弦の周波数。0 = 長さは変わらない
+    float openInharmonicity = 0.0f;
+};
+
 // 弦の減衰特性
 struct DecayParams {
     float sustainT60 = 12.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
@@ -63,7 +70,7 @@ public:
 
     // ノートオフ: 左手を浮かせて弦をミュートする。
     // 指が振動中の弦に触れる接触音と、手が弦を押さえる「トン」も出す（muteNoise = 0 で無効）
-    void release(float muteNoise = 1.0f);
+    void release(float muteNoise = 1.0f, const ReleaseTouch& touch = {});
     bool isReleased() const { return released_; }
 
     void setDecay(const DecayParams& decay);
@@ -122,7 +129,7 @@ private:
     };
 
     void buildExcitation(float period, const PluckParams& p);
-    void setFret(float frequencyHz, float inharmonicity); // 分散と損失を設計し直す
+    void setFret(float frequencyHz, float inharmonicity, bool immediateLoss = true); // 分散と損失を設計し直す
     void configureLoss(Polarization& pol, bool immediate = false);
     void updatePitch(bool immediate); // コントロールレートの音程計算
 
@@ -162,6 +169,12 @@ private:
     std::size_t muteTickLength_ = 0, muteTickPos_ = 0;
     std::size_t muteThumpLength_ = 0, muteThumpPos_ = 0;
     float thump_ = 0.0f;
+
+    // 指が軽く触れている点（ダンパー）。触れた点が節になる倍音だけが残る
+    bool touchActive_ = false;
+    float touchFromBridge_ = 0.0f;
+    float touchGain_ = 1.0f;      // 1 / (1 + 指の吸収の強さ)
+    int touchRemaining_ = 0;      // 指が完全に弦を止めるまでのサンプル数
 
     float envelope_ = 0.0f;
     float envelopeDecay_ = 0.999f;

@@ -10,7 +10,9 @@
 
 #include "dsp/Guitar.h"
 
+#include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <vector>
 
@@ -185,6 +187,48 @@ void testChannelMode()
     check(g.stringOfLastNote() == 0, "ch6 -> 6th string");
 }
 
+// 指を触れたまま離すと、触れた点が節になる倍音だけが残る
+//   5 弦 5 フレット → 開放 A (110Hz) の 4 倍音 (440Hz)、7 フレット → 3 倍音 (330Hz)
+void testTouchHarmonics()
+{
+    std::printf("touch harmonics on release\n");
+    for (int fret : { 5, 7 }) {
+        phis::GuitarParams p;
+        p.stringMode = 1;
+        auto g = makeGuitar(p);
+        g.noteOn(45 + fret, 0.8f, 5); // ch5 = 5 弦
+        std::vector<float> x;
+        run(g, 0.6, &x);
+        g.noteOff(45 + fret, 5);
+        run(g, 0.2, &x);
+        auto amp = [&](double f) {
+            const auto a = static_cast<std::size_t>(0.62 * kFs), b = static_cast<std::size_t>(0.75 * kFs);
+            double best = 0.0;
+            for (double d = -3.0; d <= 3.0; d += 0.5) {
+                std::complex<double> acc = 0.0;
+                for (std::size_t i = a; i < b; ++i) {
+                    const double w = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979 * static_cast<double>(i - a) / static_cast<double>(b - a));
+                    acc += static_cast<double>(x[i]) * w * std::polar(1.0, -2.0 * 3.14159265358979 * (f + d) * static_cast<double>(i) / kFs);
+                }
+                best = std::max(best, std::abs(acc));
+            }
+            return 20.0 * std::log10(best + 1e-12);
+        };
+        const int node = fret == 5 ? 4 : 3;
+        double strongest = -1e9;
+        int strongestN = 0;
+        for (int n = 1; n <= 6; ++n) {
+            const double a = amp(110.0 * n);
+            if (a > strongest) {
+                strongest = a;
+                strongestN = n;
+            }
+        }
+        std::printf("    fret %d: strongest harmonic of open A after release = %d\n", fret, strongestN);
+        check(strongestN == node, fret == 5 ? "fret 5 -> 4th harmonic remains" : "fret 7 -> 3rd harmonic remains");
+    }
+}
+
 } // namespace
 
 int main()
@@ -194,6 +238,7 @@ int main()
     testLegato();
     testPalmMute();
     testChannelMode();
+    testTouchHarmonics();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

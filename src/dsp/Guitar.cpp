@@ -103,6 +103,25 @@ void Guitar::setParams(const GuitarParams& params)
     }
 }
 
+void Guitar::muteString(int stringIndex, int fret)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    ReleaseTouch touch;
+    // 指が触れる位置: 押さえていたフレットのすぐ手前（ナット側に約 8mm）。
+    // 開放弦を止めるときは、左手のいるフレットあたりの指が触れる。
+    // フレット k はブリッジから L·2^(-k/12) の位置にある。
+    const int touchFret = fret > 0 ? fret : handFret_;
+    const double jitter = 0.003 * (static_cast<double>(nextSeed(stringIndex) % 1000) / 500.0 - 1.0); // ±2mm
+    touch.touchFromBridge = static_cast<float>(std::pow(2.0, -touchFret / 12.0) + 8.0 / (kScaleLengthM * 1000.0) + jitter);
+    if (fret > 0) {
+        // 指がフレットから離れると、弦はナットまでの開放弦の長さに戻る
+        touch.openFrequency = midiToHz(specs_[si].openNote);
+        touch.openInharmonicity = inharmonicityFor(stringIndex, 0);
+        setFretGeometry(stringIndex, 0);
+    }
+    strings_[si].release(1.0f, touch);
+}
+
 float Guitar::pickPositionFor(int stringIndex, int fret) const
 {
     // Pick Position つまみ = 1 弦を弾く位置（ブリッジからの距離 / スケール長）。
@@ -189,6 +208,8 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     const int fret = midiNote - specs_[si].openNote;
+    if (fret > 0)
+        handFret_ = fret;
     strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
     setFretGeometry(stringIndex, fret);
 }
@@ -249,6 +270,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         return; // ギターの音域外は無視
     const auto si = static_cast<std::size_t>(s);
     const int fret = midiNote - specs_[si].openNote;
+    if (fret > 0)
+        handFret_ = fret;
 
     PluckParams p;
     p.velocity = velocity;
@@ -301,7 +324,7 @@ void Guitar::noteOff(int midiNote, int channel)
         } else if (sustain_) {
             st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
         } else {
-            strings_[s].release();
+            muteString(static_cast<int>(s), midiNote - specs_[s].openNote);
         }
         return;
     }
@@ -325,7 +348,7 @@ void Guitar::sustainPedal(bool down)
         return;
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         if (state_[s].pendingRelease && state_[s].numHeld == 0) {
-            strings_[s].release();
+            strings_[s].release(); // ペダル（レットリング）の後は手のひらでまとめて止める想定
             state_[s].pendingRelease = false;
         }
     }
