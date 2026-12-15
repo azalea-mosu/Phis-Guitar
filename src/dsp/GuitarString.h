@@ -37,7 +37,7 @@ struct PluckParams {
 
 // 弦の減衰特性
 struct DecayParams {
-    float sustainT60 = 6.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
+    float sustainT60 = 8.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
     float highFreqRatio = 0.15f; // 4kHz 付近の T60 = sustainT60 × この比
 };
 

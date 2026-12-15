@@ -22,7 +22,7 @@
 namespace phis {
 
 struct GuitarParams {
-    float sustainT60 = 6.0f;     // 6 弦開放の基音の減衰時間 [秒]
+    float sustainT60 = 8.0f;     // 6 弦開放の基音の減衰時間 [秒]
     float damping = 0.5f;        // 0..1 高域の減衰の速さ（古い弦ほど大きい）
     float stiffness = 1.0f;      // 非調和性の倍率（1 = 標準的な弦の計算値）
     float pluckPosition = 0.13f;
