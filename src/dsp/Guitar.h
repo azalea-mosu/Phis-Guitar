@@ -40,6 +40,7 @@ struct GuitarParams {
     float bendRangeSemitones = 2.0f; // ピッチベンド最大時
     bool autoLegato = true;          // 押さえたまま弾いた音をハンマリング/プリングにする
     int muteHand = 0;                // 鍵盤を離したとき: 0 = 左手の指（フレット側）, 1 = 右手の手のひら（ブリッジ側）
+    float muteTouch = 1.0f;          // 0..1 左手の指が弦に触れる強さ（小さいほど節以外の倍音も残る）
     int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
 };
 
