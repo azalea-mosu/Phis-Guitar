@@ -26,8 +26,12 @@ constexpr float kModeShiftHz = 0.3f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
 // 押弦の中域の二段階の減衰（configureLoss の説明）
-constexpr double kFrettedMidCornerHz = 600.0;      // これより上で縦の減衰を速くする
-constexpr double kFrettedHorizontalMidRate = 0.04; // 横の振動に足す中域の減衰の速さ [1/秒]
+constexpr double kFrettedMidCornerHz = 700.0;      // これより上で縦の減衰を速くする
+constexpr double kFrettedHorizontalMidRate = 0.04;
+// 押弦したときの縦と横の周波数の差の倍率。開放弦の 0.1 倍にする。
+// 開放弦と同じ差だと、基音のうなりの谷が 1〜2 秒で -10dB 以上沈んでから戻ったが、
+// 実機の押弦の基音はほぼまっすぐ減っていた（指が弦をフレットに押し付けると、縦と横で長さの差がなくなるため、と考える）。
+constexpr float kFrettedSplitScale = 0.1f; // 横の振動に足す中域の減衰の速さ [1/秒]
 constexpr double kFrettedMidFitHz = 1200.0;        // 損失フィルタを合わせる中間点の下限
 
 // ミュート（ノートオフ）時の減衰時間
@@ -291,7 +295,7 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // 遅い成分が高域ほど弱いのは、横に入る励振をローパスに通して作る（pluck の中）。
     const double midRate = fretted ? (vertical ? fretted_.verticalMidRate : kFrettedHorizontalMidRate) : 0.0;
     auto rateFretted = [&](double hz) {
-        // 600Hz より下ではほとんど 0、上ではほぼ一定になる急な肩の形（x^6 / (1 + x^6)）
+        // 700Hz より下ではほとんど 0、上ではほぼ一定になる急な肩の形（x^6 / (1 + x^6)）
         const double x = std::pow(hz / kFrettedMidCornerHz, 6.0);
         return rate(hz) + fretted_.extraRate + midRate * x / (1.0 + x);
     };
@@ -491,13 +495,14 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     const float shiftHz = kModeShiftHz * (1.0f + 0.3f * nextNoise(rng_));
     // 基音での縦と横の差は split + K。ピックアップに入る重み（縦 cos35° × 1、横 sin35° × 0.5）で
     // 平均した音程が目標に来るよう、縦を 26% 下、横を 74% 上に置く（横は K の分をオールパスが担う）。
-    const float total = split + shiftHz;
+    const float splitScale = fretted_.extraRate > 0.0f ? kFrettedSplitScale : 1.0f;
+    const float total = (split + shiftHz) * splitScale;
     pol_[0].detuneHz = -0.26f * total;
-    pol_[1].detuneHz = 0.74f * total - shiftHz;
+    pol_[1].detuneHz = 0.74f * total - shiftHz * splitScale;
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
 
-    pol_[1].modeShift.a = static_cast<float>(-1.0 + 2.0 * kPi * kPi * shiftHz / sampleRate_);
+    pol_[1].modeShift.a = static_cast<float>(-1.0 + 2.0 * kPi * kPi * shiftHz * splitScale / sampleRate_);
     pol_[1].useModeShift = true;
 
     if (active_) {

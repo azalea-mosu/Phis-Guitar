@@ -24,11 +24,12 @@ constexpr float kContactRatio = 0.45f;
 // （そのため弦の振動そのものは変わらない。フレットで振幅が頭打ちになる効果は入っていない）
 // 押弦したときに指とフレットで余分に速く減衰する量（1/T60 に足す値 [1/秒]）。
 // 実機の押弦（ネック PU、5・7・12 フレット）の帯域ごとの減衰を、開放弦のカーブと比べて求めた。
-constexpr float kFrettedLossRate = 0.05f;
+// 巻弦 0.05、プレーン弦 0.015（縦と横のうなりの谷を除いて基音を測り直すと、プレーン弦は小さかった）。6 弦 → 1 弦。
+constexpr float kFrettedLossRate[6] = { 0.05f, 0.05f, 0.05f, 0.015f, 0.015f, 0.015f };
 // 押弦したときに高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]。6 弦 → 1 弦。
 // 太めの弦（5・4・3 弦）で大きく、細い 2・1 弦はほぼ 0 だった。6 弦は 5・7F がビビりの音で測れず、12F の値。
 constexpr float kFrettedHighDb[6] = { 0.05f, 0.06f, 0.08f, 0.055f, 0.005f, 0.0f };
-// 押弦したときに縦の振動だけ約 600Hz より上で速く消える量（1/T60 に足す値 [1/秒]）。6 弦 → 1 弦。
+// 押弦したときに縦の振動だけ約 700Hz より上で速く消える量（1/T60 に足す値 [1/秒]）。6 弦 → 1 弦。
 // 実機の押弦（ネック・ブリッジ PU）の「弾いた直後は中域が速く落ち、その後ゆっくり残る」減り方に合わせた。
 // 巻弦ではっきりしていて、プレーン弦は弱かった。
 constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0.15f };
@@ -39,7 +40,7 @@ GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
 {
     GuitarString::FrettedLoss loss;
     if (fret > 0) {
-        loss.extraRate = kFrettedLossRate;
+        loss.extraRate = kFrettedLossRate[stringIndex];
         loss.highDbPerPass = kFrettedHighDb[stringIndex];
         loss.verticalMidRate = kFrettedVerticalMidRate[stringIndex];
         loss.horizontalLpHz = kFrettedHorizontalLpHz[stringIndex];
