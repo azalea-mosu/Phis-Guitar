@@ -22,8 +22,9 @@ constexpr float kContactRatio = 0.45f;
 // 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
 // 弦のループに戻すと、衝突音で弦がさらに揺れて次の衝突を呼び、暴走したので外に出している。
 // （そのため弦の振動そのものは変わらない。フレットで振幅が頭打ちになる効果は入っていない）
-constexpr float kImpactGain = 1.0f;
+constexpr float kImpactGain = 0.3f;
 constexpr float kImpactDecaySec = 0.001f;
+constexpr float kBuzzReleaseSec = 0.8f; // 当たりが弱まっていく時定数
 // 変位の換算: 6 弦開放を最強で弾いたとき、ネック位置での振幅が約 0.8mm になるよう合わせた値
 // （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
 constexpr float kMmPerUnitAt48k = 0.0115f;
@@ -69,6 +70,7 @@ void Guitar::prepare(double sampleRate)
     impactDecay_ = static_cast<float>(std::exp(-1.0 / (kImpactDecaySec * sampleRate)));
     contactSmooth_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 1000.0 / sampleRate));
     contactEnvRelease_ = static_cast<float>(std::exp(-1.0 / (0.030 * sampleRate)));
+    buzzRelease_ = static_cast<float>(std::exp(-1.0 / (kBuzzReleaseSec * sampleRate)));
     impactHpCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * 500.0 / sampleRate));
     for (auto& row : sensors_)
         for (auto& s : row)
@@ -494,8 +496,14 @@ void Guitar::render(float* out, int numSamples)
                 float level = 0.0f;
                 for (const float k : { 0.8f, 0.93f, 1.07f, 1.2f })
                     level += 0.25f * std::sqrt(std::max(0.0f, A * A - k * k * c * c));
+                // 当たりの強さは上がるときはすぐ、下がるときは約 0.8 秒かけてゆっくり。
+                // うなりで振れ幅が一瞬下がるたびに止まると、実機よりずっと急に消えてしまう。
+                st.buzzLevelMm = std::max(level, st.buzzLevelMm * buzzRelease_);
+                level = st.buzzLevelMm;
                 // 1 周期に 1 回、振れきったところ（フレットに一番近づいたところ）で衝突音を出す
-                if (st.impactHold == 0 && st.contactSmoothMm > 0.9f * st.contactEnvMm && level > 0.0f) {
+                // ただし弦がフレットの近くまで振れていないとき（止めた後など）は当たらない。
+                // この判定をきつく（0.6c）すると、うなりの谷で 1 秒近く衝突音が完全に途切れてしまった。
+                if (st.impactHold == 0 && st.contactSmoothMm > 0.9f * st.contactEnvMm && level > 0.0f && A > 0.3f * c) {
                     const float speed = level * 2.0f * static_cast<float>(kPi) / period; // ω·√(A² − c²) [mm/サンプル]
                     st.impactAmp += kImpactGain * speed / magnetic_.mmPerUnit;
                     st.impactHold = static_cast<int>(0.8f * period);

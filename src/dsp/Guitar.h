@@ -108,6 +108,7 @@ private:
         float contactSmoothMm = 0.0f;                  // 変位を 1kHz で滑らかにしたもの（衝突音で暴走しないよう判定に使う）
         int impactHold = 0;                            // 次の衝突音まで待つサンプル数（1 周期に 1 回まで）
         float contactEnvMm = 0.0f;                     // フレットに当たる点の振れ幅（ピーク）
+        float buzzLevelMm = 0.0f;                      // 当たりの強さ（ゆっくり下がる）
         float impactAmp = 0.0f;                        // 衝突音（減衰するノイズ）の今の大きさ
         std::uint32_t impactRng = 1;
         float impactHp = 0.0f;                         // 衝突音の低域を削るハイパスの状態
@@ -161,6 +162,7 @@ private:
     float impactDecay_ = 0.98f;
     float contactSmooth_ = 0.1f;
     float contactEnvRelease_ = 0.999f;
+    float buzzRelease_ = 0.9999f;
     float impactHpCoef_ = 0.07f; // 上の dB を掛け算の倍率にしたもの
     double sampleRate_ = 48000.0;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
