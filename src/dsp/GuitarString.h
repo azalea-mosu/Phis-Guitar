@@ -56,6 +56,8 @@ public:
     static constexpr int kDispersionStages = 16;
     // 音程を計算し直す間隔 [サンプル]
     static constexpr int kControlInterval = 16;
+    // 横振動のピックアップ感度（縦 = 1）。縦と横のうなりの深さを決める（実機の開放弦の揺れ ±4dB 程度に合わせた）
+    static constexpr float kHorizontalPickupWeight = 0.5f;
 
     void prepare(double sampleRate, float lowestFrequencyHz);
     void reset();
@@ -113,6 +115,10 @@ private:
         std::size_t touchM = 0;
         float touchG = 0.0f;
 
+        // 倍音ごとに違うずれ（横だけで使う）。符号を反転した 1 次オールパス。
+        FirstOrderAllpass modeShift;
+        bool useModeShift = false;
+
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
 
@@ -128,6 +134,8 @@ private:
             loss.b1 += coefSmooth * (static_cast<float>(lossTarget.b1) - loss.b1);
             loss.a += coefSmooth * (static_cast<float>(lossTarget.a) - loss.a);
             x = loss.process(x);
+            if (useModeShift)
+                x = -modeShift.process(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
                 x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);
             const float out = x + input;
@@ -144,7 +152,7 @@ private:
     double sampleRate_ = 48000.0;
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
     float polGain_[2] { 1.0f, 0.0f }; // 励振の振り分け
-    float pickupWeight_[2] { 1.0f, 0.18f }; // ピックアップの感度（磁石へ向かう縦方向が主）
+    float pickupWeight_[2] { 1.0f, kHorizontalPickupWeight }; // ピックアップの感度（磁石へ向かう縦方向が主）
 
     DelayLine history_; // 出力の履歴（ピックアップが弦の別の場所を見るため）
 

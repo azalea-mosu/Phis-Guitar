@@ -12,11 +12,16 @@ constexpr double kPi = 3.14159265358979323846;
 // 横方向の振動は縦方向とわずかに周波数が違い、長く響く。
 // ブリッジやナットの支え方が方向によって違うために起きる現象で、
 // 2 つが重なることで、うなりや「二段階の減衰」が生まれる。
-// 差はセントではなく Hz で決める（セントだと低音弦ではうなりが遅すぎて聞こえない）。
-//   差 = 0.18Hz + 周波数の 0.036%   → 6 弦開放で約 0.21Hz（約 5 秒周期のうなり）
-// 実機の録音と比べて調整した。差が大きいと、弾いて 1〜2 秒で低音が大きく凹み「音が痩せる」。
-constexpr float kPolarizationSplitHz = 0.18f;
-constexpr float kPolarizationSplitRatio = 0.00036f;
+//
+// 自分のストラトの開放弦を測ると、うなりの速さは弦にも倍音の番号にもほとんどよらず 0.15〜0.4Hz だった。
+// 音程の比率でずらすだけ（n 倍音のずれ = n × 差）だと、高い倍音ほどうなりが速くなりすぎる。
+// そこで 2 つを組み合わせる:
+//   1) 音程の比率のずれ（小さめ）           : n 倍音で  n × split
+//   2) 横のループに入れる「低域ほどずらす」フィルタ: n 倍音で  kModeShiftHz / n
+// 合計  n·split + K/n  は n = 1〜12 でほぼ 0.15〜0.35Hz に収まる。
+constexpr float kPolarizationSplitHz = 0.02f;
+constexpr float kPolarizationSplitRatio = 0.00006f;
+constexpr float kModeShiftHz = 0.3f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
 // ミュート（ノートオフ）時の減衰時間
@@ -45,6 +50,7 @@ constexpr float kTouchReleaseT60High = 0.15f;
 
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 330.0f;
+constexpr float kPickSnapHz = 1000.0f; // ピックの「はじき」で倍音が平らになり始める周波数（実機の開放弦から）
 
 float nextNoise(std::uint32_t& state)
 {
@@ -154,6 +160,7 @@ void GuitarString::Polarization::resetState()
     for (auto& ap : dispersion)
         ap.reset();
     loss.reset();
+    modeShift.reset();
 }
 
 void GuitarString::Polarization::scaleState(float k)
@@ -167,6 +174,8 @@ void GuitarString::Polarization::scaleState(float k)
     }
     loss.x1 *= k;
     loss.y1 *= k;
+    modeShift.x1 *= k;
+    modeShift.y1 *= k;
 }
 
 void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
@@ -333,9 +342,24 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     const float position = std::clamp(p.pluckPosition * (1.0f + 0.04f * nextNoise(rng_)), 0.02f, 0.5f);
     const auto M = std::clamp(static_cast<std::size_t>(position * period + 0.5f),
                               std::size_t { 1 }, len - 1);
-    const float mean = static_cast<float>(M) / static_cast<float>(len);
     for (std::size_t i = 0; i < len; ++i)
-        excitation_[i] = (i < M ? 1.0f : 0.0f) - mean + 0.02f * nextNoise(rng_); // ごくわずかな擦れ
+        excitation_[i] = (i < M ? 1.0f : 0.0f) + 0.02f * nextNoise(rng_); // ごくわずかな擦れ
+
+    // ---- ピックが弦から外れる瞬間の「はじき」 ----
+    // 矩形だけだと倍音は 1/n で減り続けるが、実機の開放弦（弾いた直後 0〜0.3 秒）は
+    // 1kHz より上が 5〜15dB 強かった。弦がピックの縁から外れる瞬間は一気に速度が変わるので、
+    // 速度の波に細いインパルスが加わる。インパルスの倍音は平らなので、
+    // ある周波数（kPickSnapHz）から上は 1/n で減らずに平らになる。
+    // 面積 A のインパルスと高さ 1 の矩形の n 倍音が等しくなる周波数が f_c のとき  A = fs / (π f_c)。
+    const float snapArea = fs / (static_cast<float>(kPi) * kPickSnapHz);
+    excitation_[0] += snapArea;
+
+    float mean = 0.0f; // 直流をなくす（実際の弦の速度の平均は 0）
+    for (std::size_t i = 0; i < len; ++i)
+        mean += excitation_[i];
+    mean /= static_cast<float>(len);
+    for (std::size_t i = 0; i < len; ++i)
+        excitation_[i] -= mean;
 
     // ---- ピックの硬さ: 1 次ローパスを 2 回（-12dB/oct） ----
     // 遮断周波数は 330Hz 〜 10.6kHz（5 オクターブ）。標準（Brightness 0.5、ベロシティ 0.75）で約 2.6kHz。
@@ -372,10 +396,20 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     // 縦と横の周波数の差（毎回少しばらつく）。2 つの重み付き平均が目標の音程になるよう、
     // 主に聞こえる縦を少し下、横を上に置く
     const float split = (kPolarizationSplitHz + kPolarizationSplitRatio * frequencyHz) * (1.0f + 0.3f * nextNoise(rng_));
-    pol_[0].detuneHz = -0.11f * split;
-    pol_[1].detuneHz = 0.89f * split;
+    // 横のループに入れる「符号を反転した 1 次オールパス」。係数 a を -1 にごく近くすると、
+    // 位相は基音のずっと下で -π まで回りきり、その残り（≈ 2ωc/ω）が n 倍音を K/n [Hz] だけ上へずらす。
+    // K = fs·(1 + a) / (2π²)  → a = -1 + 2π²K / fs
+    const float shiftHz = kModeShiftHz * (1.0f + 0.3f * nextNoise(rng_));
+    // 基音での縦と横の差は split + K。ピックアップに入る重み（縦 cos35° × 1、横 sin35° × 0.5）で
+    // 平均した音程が目標に来るよう、縦を 26% 下、横を 74% 上に置く（横は K の分をオールパスが担う）。
+    const float total = split + shiftHz;
+    pol_[0].detuneHz = -0.26f * total;
+    pol_[1].detuneHz = 0.74f * total - shiftHz;
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
+
+    pol_[1].modeShift.a = static_cast<float>(-1.0 + 2.0 * kPi * kPi * shiftHz / sampleRate_);
+    pol_[1].useModeShift = true;
 
     if (active_) {
         // 鳴っている弦を弾き直す: ピックが当たった瞬間に前の振動はほぼ止まる
