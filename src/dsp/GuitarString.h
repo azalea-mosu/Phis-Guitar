@@ -82,14 +82,14 @@ public:
 
     void setDecay(const DecayParams& decay);
     void setPalmMute(float amount);             // 0..1
-    // 押弦したときの指とフレットでの損失（開放弦は両方 0）。pluck / legato の前に呼ぶ
-    //   extraRate: どの周波数にも足す減衰の速さ [1/T60 に足す値, 1/秒]
-    //   highDbPerPass: 高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]
-    void setFrettedLoss(float extraRate, float highDbPerPass)
-    {
-        frettedLossRate_ = extraRate;
-        frettedHighDb_ = highDbPerPass;
-    }
+    // 押弦したときの指とフレットでの損失（開放弦はすべて 0）。pluck / legato の前に呼ぶ
+    struct FrettedLoss {
+        float extraRate = 0.0f;      // どの周波数にも足す減衰の速さ [1/T60 に足す値, 1/秒]（縦・横とも）
+        float highDbPerPass = 0.0f;  // 縦の振動が高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]
+        float verticalMidRate = 0.0f; // 縦の振動だけ、約 600Hz より上に足す減衰の速さ [1/秒]
+        float horizontalLpHz = 0.0f; // 横の振動に入る励振のローパス [Hz]（0 = なし）
+    };
+    void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
     void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
     void setPitchOffsetCents(float cents) { pitchOffsetCents_ = cents; } // ベンド + ビブラート
 
@@ -199,8 +199,9 @@ private:
 
     DecayParams decay_;
     float palmMute_ = 0.0f;
-    float frettedLossRate_ = 0.0f;
-    float frettedHighDb_ = 0.0f;
+    FrettedLoss fretted_;
+    float horizontalLpCoef_ = 1.0f; // 横の励振のローパス（1 = 素通し）
+    float horizontalLpState_ = 0.0f;
     bool released_ = false;
     bool active_ = false;
 

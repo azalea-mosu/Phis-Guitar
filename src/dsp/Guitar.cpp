@@ -28,6 +28,24 @@ constexpr float kFrettedLossRate = 0.05f;
 // 押弦したときに高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]。6 弦 → 1 弦。
 // 太めの弦（5・4・3 弦）で大きく、細い 2・1 弦はほぼ 0 だった。6 弦は 5・7F がビビりの音で測れず、12F の値。
 constexpr float kFrettedHighDb[6] = { 0.05f, 0.06f, 0.08f, 0.055f, 0.005f, 0.0f };
+// 押弦したときに縦の振動だけ約 600Hz より上で速く消える量（1/T60 に足す値 [1/秒]）。6 弦 → 1 弦。
+// 実機の押弦（ネック・ブリッジ PU）の「弾いた直後は中域が速く落ち、その後ゆっくり残る」減り方に合わせた。
+// 巻弦ではっきりしていて、プレーン弦は弱かった。
+constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0.15f };
+// 押弦したときに横の振動へ入る励振のローパス [Hz]（0 = なし）。遅い成分が高域ほど弱い巻弦だけ。
+constexpr float kFrettedHorizontalLpHz[6] = { 400.0f, 400.0f, 400.0f, 0.0f, 0.0f, 0.0f };
+
+GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
+{
+    GuitarString::FrettedLoss loss;
+    if (fret > 0) {
+        loss.extraRate = kFrettedLossRate;
+        loss.highDbPerPass = kFrettedHighDb[stringIndex];
+        loss.verticalMidRate = kFrettedVerticalMidRate[stringIndex];
+        loss.horizontalLpHz = kFrettedHorizontalLpHz[stringIndex];
+    }
+    return loss;
+}
 
 // 巻弦の高域の追加の減衰（8kHz での 1/T60 に足す量）。6 弦 → 4 弦。
 // 実機の 5 弦（5.5kHz で T60 約 1.1 秒、7.7kHz で約 0.6 秒）に合わせた。4 弦は巻線が細く、ずっと少なかった。
@@ -290,7 +308,7 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
     const int fret = midiNote - specs_[si].openNote;
     if (fret > 0)
         handFret_ = fret;
-    strings_[si].setFrettedLoss(fret > 0 ? kFrettedLossRate : 0.0f, fret > 0 ? kFrettedHighDb[si] : 0.0f);
+    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
     setFretGeometry(stringIndex, fret);
 }
@@ -361,7 +379,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
 
     const bool wasActive = strings_[si].isActive();
-    strings_[si].setFrettedLoss(fret > 0 ? kFrettedLossRate : 0.0f, fret > 0 ? kFrettedHighDb[si] : 0.0f);
+    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, nextSeed(s));
     setFretGeometry(s, fret);
     for (auto& sensor : sensors_[si]) {

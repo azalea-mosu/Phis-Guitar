@@ -25,6 +25,11 @@ constexpr float kPolarizationSplitRatio = 0.00006f;
 constexpr float kModeShiftHz = 0.3f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
+// 押弦の中域の二段階の減衰（configureLoss の説明）
+constexpr double kFrettedMidCornerHz = 600.0;      // これより上で縦の減衰を速くする
+constexpr double kFrettedHorizontalMidRate = 0.04; // 横の振動に足す中域の減衰の速さ [1/秒]
+constexpr double kFrettedMidFitHz = 1200.0;        // 損失フィルタを合わせる中間点の下限
+
 // ミュート（ノートオフ）時の減衰時間
 constexpr float kReleaseT60 = 0.10f;
 constexpr float kReleaseT60High = 0.03f;
@@ -245,16 +250,22 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // 1 次の損失フィルタでは 5kHz から急に曲がる形を作れない（無理に合わせると中域まで速く消えた）ので、
     // 高域だけを削る FIR を別に入れる。1 周あたりの削る量 = 足したい減衰の速さ / 1 秒あたりの周回数。
     pol.hfH = 0.0f;
+    const bool vertical = (&pol == &pol_[0]);
+    const bool fretted = fretted_.extraRate > 0.0f;
     // 押弦したときは、代わりに「指とフレットでの 1 周あたりの高域の損失」を使う（下）。
-    if (frettedLossRate_ > 0.0f) {
+    if (fretted) {
         // 実機の押弦の 1.5〜4kHz の倍音は、弾いた直後 1 秒で測ると、太めの弦（5・4・3 弦、12F の 6 弦）で
         // モデルより 1 周あたり 0.03〜0.1dB 余分に失われていた（細い 2・1 弦はほぼ 0）。
         // 1 周ごとに失う量なので、周回の多い高いフレットほど 1 秒あたりは速く消える
         // （12F の 4 弦では 1kHz より上の倍音が 0.3 秒ほどで消えた）。
         // 太く硬い弦が押さえた指のそばで曲げられるときに、高域が吸われると考えられる。
-        const double w = 2.0 * kPi * 2500.0 / fs;
-        const double h = (1.0 - std::pow(10.0, -frettedHighDb_ / 20.0)) / (2.0 * (1.0 - std::cos(w)));
-        pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
+        // この損失は縦の振動（指板へ向かう向き = 指で押さえている向き）だけにかける。
+        // 横の振動にもかけると、弾いてから 2〜3 秒後の 2〜4kHz が実機より 10〜20dB 早く消えた。
+        if (vertical) {
+            const double w = 2.0 * kPi * 2500.0 / fs;
+            const double h = (1.0 - std::pow(10.0, -fretted_.highDbPerPass / 20.0)) / (2.0 * (1.0 - std::cos(w)));
+            pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
+        }
     } else if (decay_.woundHighLoss > 0.0f) {
         const double extra = decay_.woundHighLoss * r4k * 3.0; // Damping 標準（4kHz の T60 ≈ 3 秒）で 1 倍
         const double lossDb = 60.0 * extra / f;                 // 8kHz での 1 周あたりの減衰 [dB]
@@ -268,7 +279,22 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     //   例: 120Hz  開放のカーブ 31 秒 → 押弦 13 秒、480Hz  12.8 → 8.5 秒、3.8kHz  3.1 → 2.4〜3.4 秒
     // どの倍音にも同じ量を足すのは、ループの音量を 1 周ごとに一定の割合で下げるのと同じなので、
     // 損失フィルタの形はくずれない（一部の帯域だけに足すと、フィルタの形に引っ張られて他の帯域までずれた）。
-    auto rateFretted = [&](double hz) { return rate(hz) + frettedLossRate_; };
+    //
+    // さらに中域より上は「二段階」で減っていた（倍音ごとに、速く消える成分 + ゆっくり残る成分 に分けて測った。
+    // ブリッジ PU の巻弦の例）:
+    //   帯域          速い成分   遅い成分   遅い成分の強さ（速い成分に対して）
+    //   400-800Hz     28dB/秒    12dB/秒    -13dB
+    //   800-1600Hz    47dB/秒    15dB/秒    -21dB
+    //   1.6-3.2kHz    63dB/秒    15dB/秒    -26dB
+    // 弾いた直後は速い成分が聞こえ、0.3〜0.5 秒たつとゆっくりの成分に入れ替わる。
+    // 速い方を縦（指で押さえている向きなので、指とフレットに強く吸われる）、遅い方を横の振動とした。
+    // 遅い成分が高域ほど弱いのは、横に入る励振をローパスに通して作る（pluck の中）。
+    const double midRate = fretted ? (vertical ? fretted_.verticalMidRate : kFrettedHorizontalMidRate) : 0.0;
+    auto rateFretted = [&](double hz) {
+        // 600Hz より下ではほとんど 0、上ではほぼ一定になる急な肩の形（x^6 / (1 + x^6)）
+        const double x = std::pow(hz / kFrettedMidCornerHz, 6.0);
+        return rate(hz) + fretted_.extraRate + midRate * x / (1.0 + x);
+    };
     double t60Low = 1.0 / rateFretted(f);   // この弦の基音の T60
     double t60High = 1.0 / rate(fs4k);
     bool fixedCurve = false; // ミュート中などは 2 点（低域・高域）だけで決める
@@ -306,7 +332,8 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         // 基音・中間（対数で真ん中）・4kHz の 3 点で、上の rate() のカーブに合わせる。
         // 巻弦の FIR の分は差し引かず、上乗せする（差し引こうとすると、このフィルタが高域を持ち上げる形になり、
         // かえって 1〜2kHz が長く残った）。FIR は 4kHz 以下ではほとんど効かないので、ずれは小さい。
-        const double fMid = std::sqrt(f * fw1);
+        // 押弦の中域の肩を合わせるときは、中間点を 1.2kHz 以上にする（低い倍音まで速く消えるのを抑える）
+        const double fMid = std::max(std::sqrt(f * fw1), fretted ? kFrettedMidFitHz : 0.0);
         const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
         const double g[3] { perPeriod(1.0 / rateFretted(f)), perPeriod(1.0 / rateFretted(fMid)), perPeriod(1.0 / rateFretted(fw1)) };
         c = LossFilter::design(w, g);
@@ -493,6 +520,10 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     const float angle = 0.6f + 0.25f * nextNoise(rng_); // 約 35° ± 14°
     polGain_[0] = std::cos(angle);
     polGain_[1] = std::sin(angle);
+    horizontalLpCoef_ = fretted_.horizontalLpHz > 0.0f
+        ? 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * fretted_.horizontalLpHz / static_cast<float>(sampleRate_))
+        : 1.0f;
+    horizontalLpState_ = 0.0f;
 
     buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
     excitationPos_ = 0;
@@ -641,7 +672,9 @@ float GuitarString::process()
     thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
 
     const float v = pol_[0].process(input * polGain_[0] + tick);
-    const float h = pol_[1].process(input * polGain_[1]);
+    // 横に入る励振は、押弦のときローパスに通す（上の configureLoss の「遅い成分」の説明）
+    horizontalLpState_ += horizontalLpCoef_ * (input * polGain_[1] - horizontalLpState_);
+    const float h = pol_[1].process(horizontalLpState_);
     const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
     history_.write(out);
 
