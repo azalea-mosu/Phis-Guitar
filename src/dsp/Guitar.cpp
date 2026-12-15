@@ -17,6 +17,23 @@ constexpr float kEmfVoltsPerUnit = 0.15f;
 // 実機の 6 弦開放では、振幅の大きい最初の数秒だけ倍音がぼやけ、うなりで振幅が膨らむたびに強まっていた。
 // 当たる点: 振動長のブリッジから 45% のところ（開放なら 14 フレットあたり）。
 constexpr float kContactRatio = 0.45f;
+// ---- 弦のループの中でのフレットへの当たり（GuitarString::setFretContacts）----
+// 弦は「押さえたフレット（開放ならナット）の上」から「ブリッジのサドル」まで、まっすぐ張られている。
+// フレットの頭はどれも同じ高さとすると、フレット k での弦との隙間は直線で
+//   隙間 = ナット側の高さ × β + サドル側の高さ × (1 - β)     β = フレット k のブリッジからの距離 / 振動する長さ
+// 押さえたときのナット側の高さは 0（弦はフレットの頭に乗っている）。押さえたすぐ上のフレットは隙間が小さく、
+// 振れ幅も小さい（節に近い）が、比べると隙間の方が速く小さくなるので、一番当たりやすい。
+// 押さえたフレットからブリッジ側へ何本まで調べるか
+constexpr int kContactFrets = 8;
+// サドル側の高さ（フレットの頭の面から）[mm]。12 フレットでの弦高 約 1.8mm（6 弦）〜 1.5mm（1 弦）の 2 倍。
+constexpr float kSaddleGapMm[6] = { 3.6f, 3.5f, 3.4f, 3.2f, 3.1f, 3.0f };
+constexpr float kNutGapMm = 0.4f; // 開放弦のナット側の高さ（1 フレットの上）
+// 作業中: 弦のループの中での当たりは、まだ既定では使わない。
+// モデルの変位の単位は実際の mm より小さく、隙間を実物の約 0.1 倍にしないと当たらなかった。
+// その値では強く弾いた直後の波形のくずれ・音程の跳ね上がりは実機に近づいたが、
+// くずれが数秒続き（実機は 0.25 秒ほど）、ベロシティ 0.8 の押弦の 1〜2kHz が後半で 8〜11dB 明るくなった。
+constexpr bool kFretContactEnabled = false;
+constexpr float kFretContactGapScale = 0.12f;
 // 当たった瞬間の「カチッ」: ぶつかる速さに比例したノイズを、約 1ms で減衰させながらピックアップの信号に足す。
 // 押し戻しだけだと毎周期同じ形のひずみ（倍音）にしかならないが、衝突音は毎回ばらばらなので
 // 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
@@ -253,6 +270,27 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
         state_[si].pickupRatio[k] = static_cast<float>(kPickupDistanceMm[si][k] / vibratingLength);
         state_[si].maxPickupRatio = std::max(state_[si].maxPickupRatio, state_[si].pickupRatio[k]);
     }
+
+    // ---- フレットへの当たり ----
+    // Fret Buzz つまみ（0 = 当たらない、標準 0.65）で隙間を狭める（弦高を下げたのと同じ）
+    float beta[GuitarString::kMaxFretContacts] {};
+    float gap[GuitarString::kMaxFretContacts] {};
+    int n = 0;
+    if (kFretContactEnabled && params_.fretBuzz > 0.0f) {
+        const float scale = (1.0f - 0.9f * std::clamp(params_.fretBuzz, 0.0f, 1.0f)) / (1.0f - 0.9f * 0.65f) * kFretContactGapScale;
+        const float nutGap = fret > 0 ? 0.0f : kNutGapMm;
+        for (int k = fret + 1; k <= fret + kContactFrets && n < GuitarString::kMaxFretContacts; ++k) {
+            const float b = static_cast<float>(std::pow(2.0, -(k - fret) / 12.0));
+            // フレットの高さは少しずつ違う（±10%）。弦とフレットごとに決まった値にする
+            const std::uint32_t h = 0x9E3779B9u * static_cast<std::uint32_t>(k * 7 + stringIndex + 1);
+            const float jitter = 1.0f + 0.1f * (static_cast<float>((h >> 8) & 0xFFFF) / 32767.5f - 1.0f);
+            const float mm = (nutGap * b + kSaddleGapMm[si] * (1.0f - b)) * scale * jitter;
+            beta[n] = b;
+            gap[n] = std::max(mm, 0.01f) / magnetic_.mmPerUnit;
+            ++n;
+        }
+    }
+    strings_[si].setFretContacts(beta, gap, n);
 }
 
 std::uint32_t Guitar::nextSeed(int stringIndex)

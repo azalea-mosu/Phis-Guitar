@@ -211,6 +211,7 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
         pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
     }
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
+    contactLeak_ = static_cast<float>(std::exp(-2.0 * kPi * 5.0 / sampleRate)); // 5Hz 以下を逃がす積分
     history_.allocate(maxPeriod + 4);
     excitation_.assign(maxPeriod + static_cast<std::size_t>(0.01 * sampleRate), 0.0f); // 押す時間（最大 10ms）の分も
     // 実時間処理中に確保しないよう、ここで最大の長さを取っておく
@@ -668,6 +669,47 @@ void GuitarString::setPalmMute(float amount)
             configureLoss(pol);
 }
 
+void GuitarString::setFretContacts(const float* beta, const float* gap, int count)
+{
+    numContacts_ = std::clamp(count, 0, kMaxFretContacts);
+    for (int i = 0; i < numContacts_; ++i) {
+        auto& c = contacts_[static_cast<std::size_t>(i)];
+        c.beta = beta[i];
+        c.gap = gap[i];
+        c.y = 0.0f;
+    }
+}
+
+void GuitarString::applyFretContacts()
+{
+    // ---- フレットへの当たり ----
+    // 縦のループの遅延線には、弦 1 往復ぶんの波が入っている。ブリッジから x の点では:
+    //   ブリッジから離れていく波 = d サンプル前に出ていった波    （遅延線の d 前、d = x/c = β·P/2）
+    //   ブリッジへ向かってくる波 = あと d サンプルでブリッジに着く波（遅延線の P - d 前。損失・分散フィルタの遅れも含めて P）
+    // その点の速度は 2 つの差（ブリッジで反転するため）。積分すると変位になる。
+    // 変位がフレットの高さ（gap）を超えたら、超えない速度になるよう 2 つの波を半分ずつ直す
+    // （その点に力が加わったのと同じ。直した分は両方向へ伝わっていく）。
+    auto& dl = pol_[0].delay;
+    const float P = currentPeriod_;
+    const float far0 = pol_[0].loopDelay - 3.0f; // これより先はフィルタの中にあって直せない
+    for (int i = 0; i < numContacts_; ++i) {
+        auto& c = contacts_[static_cast<std::size_t>(i)];
+        const float d = 1.0f + 0.5f * c.beta * P;
+        const float far = P + 1.0f - 0.5f * c.beta * P;
+        if (far > far0 || d < 2.0f)
+            continue;
+        const float vx = dl.readCubic(far) - dl.readCubic(d);
+        float y = contactLeak_ * c.y + vx;
+        if (y > c.gap) {
+            const float delta = c.gap - y; // 速度をこれだけ変えると、ちょうどフレットの高さで止まる
+            dl.addAt(far, 0.5f * delta);
+            dl.addAt(d, -0.5f * delta);
+            y = c.gap;
+        }
+        c.y = y;
+    }
+}
+
 void GuitarString::setTensionModulation(float coefficient)
 {
     tensionCoefficient_ = coefficient;
@@ -694,6 +736,8 @@ float GuitarString::process()
     thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
 
     const float v = pol_[0].process(input * polGain_[0] + tick);
+    if (numContacts_ > 0)
+        applyFretContacts();
     // 横に入る励振は、押弦のときローパスに通す（上の configureLoss の「遅い成分」の説明）
     horizontalLpState_ += horizontalLpCoef_ * (input * polGain_[1] - horizontalLpState_);
     const float h = pol_[1].process(horizontalLpState_);

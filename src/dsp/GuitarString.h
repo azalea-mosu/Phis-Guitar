@@ -90,6 +90,11 @@ public:
         float horizontalLpHz = 0.0f; // 横の振動に入る励振のローパス [Hz]（0 = なし）
     };
     void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
+    // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。
+    //   beta: ブリッジからの距離 / 振動する長さ（0..1）、gap: 隙間 [ループの波を積分した単位]
+    // 弦がフレットより下へ沈もうとしたら、その点で弦を止める（跳ね返らない衝突なので必ずエネルギーが減る）。
+    static constexpr int kMaxFretContacts = 8;
+    void setFretContacts(const float* beta, const float* gap, int count);
     void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
     void setPitchOffsetCents(float cents) { pitchOffsetCents_ = cents; } // ベンド + ビブラート
 
@@ -200,6 +205,15 @@ private:
     DecayParams decay_;
     float palmMute_ = 0.0f;
     FrettedLoss fretted_;
+    struct FretContact {
+        float beta = 0.0f;
+        float gap = 0.0f;
+        float y = 0.0f; // その点の変位（フレットへ近づく向きが正）
+    };
+    std::array<FretContact, kMaxFretContacts> contacts_ {};
+    int numContacts_ = 0;
+    float contactLeak_ = 0.9993f; // 変位を求める積分のもれ（ゆっくりしたずれを逃がす）
+    void applyFretContacts();
     float horizontalLpCoef_ = 1.0f; // 横の励振のローパス（1 = 素通し）
     float horizontalLpState_ = 0.0f;
     bool released_ = false;

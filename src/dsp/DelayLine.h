@@ -79,6 +79,16 @@ public:
         return y;
     }
 
+    // delay サンプル前の位置（小数）に値を足す。両隣の 2 点に距離で振り分ける。
+    // 弦のループの途中の点を直接動かす（フレットへの当たり）のに使う
+    void addAt(float delay, float value)
+    {
+        const auto whole = static_cast<std::size_t>(delay);
+        const float f = delay - static_cast<float>(whole);
+        buffer_[(writePos_ - whole) & mask_] += (1.0f - f) * value;
+        buffer_[(writePos_ - whole - 1) & mask_] += f * value;
+    }
+
     // バッファ全体を k 倍する（鳴っている弦を弾き直すとき、前の振動を弱めるのに使う）
     void scale(float k)
     {
