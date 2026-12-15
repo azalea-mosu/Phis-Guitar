@@ -66,7 +66,6 @@ if(PHIS_BUILD_PLUGIN)
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0
     )
 
     target_link_libraries(PhisGuitar
