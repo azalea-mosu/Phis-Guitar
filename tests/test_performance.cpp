@@ -1,0 +1,199 @@
+// ============================================================================
+// 演奏機能のテスト（ステップ 5）
+//   1. 張力変化: 強く弾いた直後は音程が高く、だんだん落ち着く。pitchGlide = 0 なら動かない
+//   2. ピッチベンド: ベンド最大・幅 2 半音で +200 セント
+//   3. レガート: 押さえたまま弾いた音は同じ弦で鳴り、離すと前の音へ戻る
+//   4. パームミュート: 減衰がはっきり速くなる
+//   5. 弦指定モード: MIDI チャンネルで弦が決まる
+// 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
+// ============================================================================
+
+#include "dsp/Guitar.h"
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+constexpr double kFs = 48000.0;
+int failures = 0;
+
+void check(bool ok, const char* what)
+{
+    std::printf("  [%s] %s\n", ok ? " OK " : "FAIL", what);
+    if (!ok)
+        ++failures;
+}
+
+double cents(float ratio)
+{
+    return 1200.0 * std::log2(static_cast<double>(ratio));
+}
+
+// seconds 秒ぶん鳴らす（出力は捨てるか、out に足す）
+void run(phis::Guitar& g, double seconds, std::vector<float>* out = nullptr)
+{
+    std::vector<float> buf(static_cast<std::size_t>(seconds * kFs));
+    g.render(buf.data(), static_cast<int>(buf.size()));
+    if (out)
+        out->insert(out->end(), buf.begin(), buf.end());
+}
+
+double rmsDb(const std::vector<float>& x, double from, double to)
+{
+    const auto a = static_cast<std::size_t>(from * kFs);
+    const auto b = static_cast<std::size_t>(to * kFs);
+    double acc = 0.0;
+    for (std::size_t i = a; i < b; ++i)
+        acc += static_cast<double>(x[i]) * x[i];
+    return 10.0 * std::log10(acc / static_cast<double>(b - a) + 1e-30);
+}
+
+phis::Guitar makeGuitar(const phis::GuitarParams& p)
+{
+    phis::Guitar g;
+    g.setParams(p);
+    g.prepare(kFs);
+    return g;
+}
+
+void testTensionGlide()
+{
+    std::printf("tension modulation\n");
+    phis::GuitarParams p;
+    auto g = makeGuitar(p);
+    g.noteOn(40, 1.0f);
+    const int s = g.stringOfLastNote();
+    run(g, 0.1);
+    const double early = cents(g.stringPitchRatio(s));
+    run(g, 1.9);
+    const double late = cents(g.stringPitchRatio(s));
+    std::printf("    low E vel 1: +%.2f cent @0.1s, +%.2f cent @2s\n", early, late);
+    check(early - late > 5.0 && early - late < 20.0, "low E: early pitch is 5..20 cent sharp");
+
+    // 弱く弾くと張力変化は小さい（振幅の二乗に比例）
+    auto soft = makeGuitar(p);
+    soft.noteOn(40, 0.4f);
+    run(soft, 0.1);
+    const double softEarly = cents(soft.stringPitchRatio(soft.stringOfLastNote()));
+    std::printf("    low E vel 0.4: +%.2f cent @0.1s\n", softEarly);
+    check(softEarly < 0.4 * early, "soft pluck glides much less");
+
+    // 1 弦は細くて張力が強いので、ほとんど動かない
+    auto high = makeGuitar(p);
+    high.noteOn(64, 1.0f);
+    run(high, 0.1);
+    const double highEarly = cents(high.stringPitchRatio(high.stringOfLastNote()));
+    std::printf("    high E vel 1: +%.2f cent @0.1s\n", highEarly);
+    check(highEarly < 0.3 * early, "high E glides much less than low E");
+
+    p.pitchGlide = 0.0f;
+    auto off = makeGuitar(p);
+    off.noteOn(40, 1.0f);
+    run(off, 0.1);
+    check(std::abs(cents(off.stringPitchRatio(off.stringOfLastNote()))) < 0.5, "pitchGlide 0 -> no glide");
+}
+
+void testBend()
+{
+    std::printf("pitch bend\n");
+    phis::GuitarParams p;
+    p.pitchGlide = 0.0f;
+    auto g = makeGuitar(p);
+    g.noteOn(55, 0.8f);
+    const int s = g.stringOfLastNote();
+    run(g, 0.05);
+    g.pitchBend(1, 1.0f);
+    run(g, 0.2);
+    const double up = cents(g.stringPitchRatio(s));
+    std::printf("    bend +1 (range 2): %.2f cent\n", up);
+    check(std::abs(up - 200.0) < 1.0, "full bend = +200 cent");
+
+    // 別のチャンネルのベンドはこの弦に効かない
+    g.pitchBend(1, 0.0f);
+    g.pitchBend(2, 1.0f);
+    run(g, 0.2);
+    check(std::abs(cents(g.stringPitchRatio(s))) < 1.0, "bend on another channel is ignored");
+}
+
+void testLegato()
+{
+    std::printf("legato\n");
+    phis::GuitarParams p;
+    auto g = makeGuitar(p);
+    g.noteOn(45, 0.8f); // A2: 6 弦 5 フレット or 5 弦開放 → 5 弦開放
+    const int s = g.stringOfLastNote();
+    run(g, 0.2);
+    g.noteOn(47, 0.8f); // 押さえたまま 2 半音上 → ハンマリング
+    check(g.stringOfLastNote() == s, "hammer-on stays on the same string");
+    run(g, 0.05);
+    check(g.activeStringCount() == 1, "only one string sounds");
+    g.noteOff(47);      // 離す → 45 へプリング
+    check(g.activeStringCount() == 1, "pull-off keeps the string sounding");
+    g.noteOff(45);
+    run(g, 1.5);
+    check(g.activeStringCount() == 0, "release stops the string");
+
+    // 和音（同時に押した音）はレガートにならず、別々の弦に割り当てられる
+    auto chord = makeGuitar(p);
+    chord.noteOn(45, 0.8f);
+    chord.noteOn(48, 0.8f);
+    run(chord, 0.05);
+    check(chord.activeStringCount() == 2, "chord notes go to separate strings");
+
+    p.autoLegato = false;
+    auto off = makeGuitar(p);
+    off.noteOn(45, 0.8f);
+    run(off, 0.2);
+    off.noteOn(47, 0.8f);
+    run(off, 0.05);
+    check(off.activeStringCount() == 2, "autoLegato off -> picked on another string");
+}
+
+void testPalmMute()
+{
+    std::printf("palm mute\n");
+    auto decay = [](float mute) {
+        phis::GuitarParams p;
+        p.palmMute = mute;
+        auto g = makeGuitar(p);
+        g.noteOn(40, 0.8f);
+        std::vector<float> x;
+        run(g, 0.8, &x);
+        return rmsDb(x, 0.05, 0.15) - rmsDb(x, 0.65, 0.75);
+    };
+    const double open = decay(0.0f);
+    const double muted = decay(1.0f);
+    std::printf("    drop 0.1s -> 0.7s: open %.1f dB, muted %.1f dB\n", open, muted);
+    check(muted - open > 20.0, "palm mute decays at least 20 dB faster");
+}
+
+void testChannelMode()
+{
+    std::printf("string select by MIDI channel\n");
+    phis::GuitarParams p;
+    p.stringMode = 1;
+    auto g = makeGuitar(p);
+    g.noteOn(64, 0.8f, 1); // ch1 = 1 弦（配列の最後）
+    check(g.stringOfLastNote() == 5, "ch1 -> 1st string");
+    g.noteOn(64, 0.8f, 2); // ch2 = 2 弦の 5 フレット
+    check(g.stringOfLastNote() == 4, "ch2 -> 2nd string");
+    g.noteOn(64, 0.8f, 6); // ch6 = 6 弦の 24 フレット → 範囲外なので自動選択
+    check(g.stringOfLastNote() != 0, "out-of-range fret falls back to auto");
+    g.noteOn(45, 0.8f, 6); // 6 弦 5 フレット
+    check(g.stringOfLastNote() == 0, "ch6 -> 6th string");
+}
+
+} // namespace
+
+int main()
+{
+    testTensionGlide();
+    testBend();
+    testLegato();
+    testPalmMute();
+    testChannelMode();
+    std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
+    return failures == 0 ? 0 : 1;
+}

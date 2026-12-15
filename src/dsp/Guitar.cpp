@@ -1,5 +1,6 @@
 #include "Guitar.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace phis {
@@ -12,6 +13,14 @@ constexpr float kEmfVoltsPerUnit = 0.15f;
 // 変位の換算: 6 弦開放を最強で弾いたとき、ネック位置での振幅が約 0.8mm になるよう合わせた値
 // （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
 constexpr float kMmPerUnitAt48k = 0.0115f;
+
+// 張力変化の強さ: 6 弦開放を最強で弾いた直後に約 +10 セントになるよう合わせた値
+constexpr float kTensionScale = 0.055f;
+
+// 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
+constexpr double kChordWindowSec = 0.040;
+// ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
+constexpr int kLegatoMaxInterval = 5;
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kSteelYoungModulus = 2.0e11; // 鋼のヤング率 [Pa]
@@ -41,23 +50,36 @@ void Guitar::prepare(double sampleRate)
     circuit_.prepare(sampleRate);
     magnetic_.mmPerUnit = static_cast<float>(kMmPerUnitAt48k * 48000.0 / sampleRate);
 
-    // 硬い棒（弦）の非調和性係数:  B = π³ E d⁴ / (64 T L²)
-    // 太い・張力が弱い・短い弦ほど B が大きい（倍音が高くずれる）。
     for (int s = 0; s < kNumStrings; ++s) {
-        const auto& spec = specs_[static_cast<std::size_t>(s)];
+        const auto si = static_cast<std::size_t>(s);
+        const auto& spec = specs_[si];
         const double d = spec.coreDiameterMm * 1e-3;
-        openInharmonicity_[static_cast<std::size_t>(s)] =
-            kPi * kPi * kPi * kSteelYoungModulus * d * d * d * d
-            / (64.0 * spec.tensionN * kScaleLengthM * kScaleLengthM);
-    }
 
-    // 範囲 for 文: strings_ の要素を 1 つずつ参照(&)で取り出す。
-    // & を付けないとコピーが作られ、コピーの方を prepare してしまうので注意。
-    for (auto& s : strings_) {
-        s.prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
-        s.setDecay(decayFrom(params_));
+        // 硬い棒（弦）の非調和性係数:  B = π³ E d⁴ / (64 T L²)
+        // 太い・張力が弱い・短い弦ほど B が大きい（倍音が高くずれる）。
+        openInharmonicity_[si] = kPi * kPi * kPi * kSteelYoungModulus * d * d * d * d
+                               / (64.0 * spec.tensionN * kScaleLengthM * kScaleLengthM);
+
+        // 張力変化:  Δf/f ≈ (E·A / 2T) × (弦の傾きの二乗平均) / 2
+        // 傾き = 速度 / 波の速さ c で、c = 2·L·f（開放弦）は押さえるフレットによらない。
+        // よって弦ごとの係数は  E·A / (T·c²)。6 弦で 1 になるよう正規化する。
+        const double area = kPi * d * d / 4.0;
+        const double c = 2.0 * kScaleLengthM * midiToHz(spec.openNote);
+        tensionFactor_[si] = kSteelYoungModulus * area / (spec.tensionN * c * c);
     }
-    heldNote_.fill(-1);
+    const double lowE = tensionFactor_[0];
+    for (auto& f : tensionFactor_)
+        f /= lowE;
+
+    for (auto& s : strings_)
+        s.prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
+    for (auto& st : state_)
+        st = StringState {};
+    channelBend_.fill(0.0f);
+    clock_ = 0;
+    lastNoteOnClock_ = 0;
+    controlCounter_ = 0;
+    setParams(params_);
 }
 
 void Guitar::setParams(const GuitarParams& params)
@@ -66,8 +88,12 @@ void Guitar::setParams(const GuitarParams& params)
     magnetic_.heightMm = params_.pickupHeightMm;
     circuit_.setControls(params_.controls);
     const auto decay = decayFrom(params_);
-    for (auto& s : strings_)
-        s.setDecay(decay);
+    for (std::size_t s = 0; s < strings_.size(); ++s) {
+        strings_[s].setDecay(decay);
+        strings_[s].setPalmMute(params_.palmMute);
+        strings_[s].setTensionModulation(
+            static_cast<float>(kTensionScale * params_.pitchGlide * tensionFactor_[s]));
+    }
 }
 
 float Guitar::inharmonicityFor(int stringIndex, int fret) const
@@ -79,9 +105,29 @@ float Guitar::inharmonicityFor(int stringIndex, int fret) const
     return static_cast<float>(b);
 }
 
+void Guitar::setFretGeometry(int stringIndex, int fret)
+{
+    // ---- ピックアップが弦のどこを見ているか ----
+    // 位置 x の速度 = (ブリッジへ向かう波) + (ブリッジで反転して戻ってきた波)。
+    // 戻ってくる波は 2x/c 秒遅れるので、出力 y と、その (x/L)·周期 サンプル前を引けばよい:
+    //     v(x) = y[n] - y[n - (x/L)·P]        （L はフレットで短くなった振動長）
+    // これは櫛形フィルタで、x/L の整数倍に当たる倍音が打ち消される。
+    // 周期 P はベンドで変わるので、比 x/L だけを覚えておき、毎サンプル掛け算する。
+    const auto si = static_cast<std::size_t>(stringIndex);
+    const double vibratingLength = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0); // mm
+    for (std::size_t k = 0; k < kNumPickups; ++k)
+        state_[si].pickupRatio[k] = static_cast<float>(kPickupDistanceMm[si][k] / vibratingLength);
+}
+
+std::uint32_t Guitar::nextSeed(int stringIndex)
+{
+    // ノイズの種を毎回変える → 同じ音でも弾くたびに微妙に違う（人間らしさ）
+    return 0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(stringIndex);
+}
+
 int Guitar::chooseString(int midiNote) const
 {
-    // 方針（暫定）: 鍵盤を押していない弦のうち、一番低いフレットで弾ける弦。
+    // 鍵盤を押していない弦のうち、一番低いフレットで弾ける弦。
     // 全部ふさがっていたら、一番低いフレットの弦を奪う（その弦の前の音は止まる）。
     int best = -1;
     int bestScore = 1 << 30;
@@ -89,7 +135,7 @@ int Guitar::chooseString(int midiNote) const
         const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
         if (fret < 0 || fret > kNumFrets)
             continue; // この弦では出せない音
-        const bool busy = heldNote_[static_cast<std::size_t>(s)] >= 0;
+        const bool busy = state_[static_cast<std::size_t>(s)].numHeld > 0;
         const int score = fret + (busy ? 1000 : 0);
         if (score < bestScore) {
             bestScore = score;
@@ -99,46 +145,170 @@ int Guitar::chooseString(int midiNote) const
     return best;
 }
 
-void Guitar::noteOn(int midiNote, float velocity)
+int Guitar::findLegatoString(int midiNote) const
 {
-    const int s = chooseString(midiNote);
+    // 押さえている弦のうち、その弦で出せて、指が届く音程差のもの。
+    // 複数あれば一番最近弾いた弦（いま動かしている指に近い）を選ぶ。
+    int best = -1;
+    std::uint64_t latest = 0;
+    for (int s = 0; s < kNumStrings; ++s) {
+        const auto& st = state_[static_cast<std::size_t>(s)];
+        if (st.numHeld == 0)
+            continue;
+        const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
+        const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
+        if (fret < 0 || fret > kNumFrets || std::abs(midiNote - current) > kLegatoMaxInterval || midiNote == current)
+            continue;
+        if (best < 0 || st.lastNoteOn >= latest) {
+            best = s;
+            latest = st.lastNoteOn;
+        }
+    }
+    return best;
+}
+
+void Guitar::playLegato(int stringIndex, int midiNote, float strength)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    const int fret = midiNote - specs_[si].openNote;
+    strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
+    setFretGeometry(stringIndex, fret);
+}
+
+void Guitar::noteOn(int midiNote, float velocity, int channel)
+{
+    // 時刻は「1 始まり」で覚える（0 = まだ一度も弾いていない）。
+    // 符号なし整数の引き算は、小さい方から大きい方を引くと巨大な数に化けるので、
+    // 必ず now >= lastNoteOnClock_ になるようにしてから引く。
+    const std::uint64_t now = clock_ + 1;
+    const bool partOfChord = lastNoteOnClock_ != 0
+                          && static_cast<double>(now - lastNoteOnClock_) < kChordWindowSec * sampleRate_;
+    lastNoteOnClock_ = now;
+
+    // ---- どの弦で弾くか ----
+    int s = -1;
+    if (params_.stringMode == 1 && channel >= 1 && channel <= kNumStrings) {
+        // MIDI チャンネルで指定: ch1 = 1 弦（配列の最後）… ch6 = 6 弦（配列の先頭）
+        const int candidate = kNumStrings - channel;
+        const int fret = midiNote - specs_[static_cast<std::size_t>(candidate)].openNote;
+        if (fret >= 0 && fret <= kNumFrets)
+            s = candidate;
+    }
+
+    // ---- ハンマリング / プリング ----
+    // 指定された弦（なければ自動で探した弦）を押さえたまま、届く範囲の別の音を弾いたとき
+    if (params_.autoLegato && !partOfChord) {
+        int legatoString = -1;
+        if (s >= 0) {
+            const auto& st = state_[static_cast<std::size_t>(s)];
+            const int current = st.numHeld > 0 ? st.held[static_cast<std::size_t>(st.numHeld - 1)] : -1;
+            if (current >= 0 && current != midiNote && std::abs(midiNote - current) <= kLegatoMaxInterval)
+                legatoString = s;
+        } else {
+            legatoString = findLegatoString(midiNote);
+        }
+        if (legatoString >= 0 && strings_[static_cast<std::size_t>(legatoString)].isActive()) {
+            auto& st = state_[static_cast<std::size_t>(legatoString)];
+            const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
+            // 上がる = ハンマリング（指で叩く）、下がる = プリング（指ではじく）
+            const float strength = (midiNote > current ? 0.35f : 0.5f) * velocity;
+            playLegato(legatoString, midiNote, strength);
+            if (st.numHeld < kMaxHeldPerString)
+                st.held[static_cast<std::size_t>(st.numHeld++)] = midiNote;
+            else
+                st.held[kMaxHeldPerString - 1] = midiNote;
+            st.lastNoteOn = clock_;
+            st.pendingRelease = false;
+            lastString_ = legatoString;
+            return;
+        }
+    }
+
+    // ---- 普通にピッキング ----
+    if (s < 0)
+        s = chooseString(midiNote);
     if (s < 0)
         return; // ギターの音域外は無視
     const auto si = static_cast<std::size_t>(s);
+    const int fret = midiNote - specs_[si].openNote;
 
     PluckParams p;
     p.velocity = velocity;
     p.pluckPosition = params_.pluckPosition;
-    p.brightness = params_.brightness;
+    // パームミュート中は手の側面が弦に触れているので、アタックも少し丸くなる
+    p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
 
-    const int fret = midiNote - specs_[si].openNote;
-    // ノイズの種を毎回変える → 同じ音でも弾くたびに微妙に違う（人間らしさ）
-    const std::uint32_t seed = 0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(s);
-    const float freq = midiToHz(midiNote);
-    strings_[si].pluck(freq, inharmonicityFor(s, fret), p, seed);
-    heldNote_[si] = midiNote;
+    const bool wasActive = strings_[si].isActive();
+    strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, nextSeed(s));
+    setFretGeometry(s, fret);
+    for (auto& sensor : sensors_[si]) {
+        if (wasActive)
+            sensor.scale(0.25f); // 弦の振動と一緒に、変位の積分も弱める
+        else
+            sensor.reset();
+    }
 
-    // ---- ピックアップが弦のどこを見ているか ----
-    // 位置 x の速度 = (ブリッジへ向かう波) + (ブリッジで反転して戻ってきた波)。
-    // 戻ってくる波は 2x/c 秒遅れるので、出力 y と、その (x/L)·周期 サンプル前を引けばよい:
-    //     v(x) = y[n] - y[n - (x/L)·P]        （L はフレットで短くなった振動長）
-    // これは櫛形フィルタで、x/L の整数倍に当たる倍音が打ち消される。
-    const double vibratingLength = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0); // mm
-    const double period = sampleRate_ / freq;
-    for (int k = 0; k < kNumPickups; ++k) {
-        const double ratio = kPickupDistanceMm[si][k] / vibratingLength;
-        pickupDelay_[si][static_cast<std::size_t>(k)] = static_cast<float>(std::max(2.0, ratio * period));
-        sensors_[si][static_cast<std::size_t>(k)].reset();
+    auto& st = state_[si];
+    st.held[0] = midiNote; // 弾き直したら、それまで押さえていた音はこの弦から外れる
+    st.numHeld = 1;
+    st.channel = std::clamp(channel, 1, 16);
+    st.velocity = velocity;
+    st.pendingRelease = false;
+    st.lastNoteOn = clock_;
+    lastString_ = s;
+}
+
+void Guitar::noteOff(int midiNote, int channel)
+{
+    (void)channel;
+    for (std::size_t s = 0; s < strings_.size(); ++s) {
+        auto& st = state_[s];
+        // その弦で押さえている音の中から探す
+        int idx = -1;
+        for (int i = 0; i < st.numHeld; ++i)
+            if (st.held[static_cast<std::size_t>(i)] == midiNote)
+                idx = i;
+        if (idx < 0)
+            continue;
+
+        const bool wasSounding = idx == st.numHeld - 1;
+        for (int i = idx; i < st.numHeld - 1; ++i)
+            st.held[static_cast<std::size_t>(i)] = st.held[static_cast<std::size_t>(i + 1)];
+        --st.numHeld;
+
+        if (st.numHeld > 0) {
+            // まだ押さえている音がある: 鳴っていた音を離したならプリングでそこへ戻る
+            if (wasSounding && strings_[s].isActive())
+                playLegato(static_cast<int>(s), st.held[static_cast<std::size_t>(st.numHeld - 1)], 0.5f * st.velocity);
+        } else if (sustain_) {
+            st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
+        } else {
+            strings_[s].release();
+        }
+        return;
     }
 }
 
-void Guitar::noteOff(int midiNote)
+void Guitar::pitchBend(int channel, float value)
 {
+    if (channel >= 1 && channel <= 16)
+        channelBend_[static_cast<std::size_t>(channel)] = std::clamp(value, -1.0f, 1.0f);
+}
+
+void Guitar::modWheel(float value)
+{
+    modWheel_ = std::clamp(value, 0.0f, 1.0f);
+}
+
+void Guitar::sustainPedal(bool down)
+{
+    sustain_ = down;
+    if (down)
+        return;
     for (std::size_t s = 0; s < strings_.size(); ++s) {
-        if (heldNote_[s] == midiNote) {
+        if (state_[s].pendingRelease && state_[s].numHeld == 0) {
             strings_[s].release();
-            heldNote_[s] = -1;
-            return;
+            state_[s].pendingRelease = false;
         }
     }
 }
@@ -147,13 +317,48 @@ void Guitar::allNotesOff()
 {
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         strings_[s].release();
-        heldNote_[s] = -1;
+        state_[s].numHeld = 0;
+        state_[s].pendingRelease = false;
+    }
+}
+
+int Guitar::activeStringCount() const
+{
+    int n = 0;
+    for (const auto& s : strings_)
+        n += s.isActive() ? 1 : 0;
+    return n;
+}
+
+void Guitar::updateControls()
+{
+    const double interval = GuitarString::kControlInterval;
+
+    // ビブラート: 指で弦を押し上げて戻す動きなので、上方向にだけ揺れる
+    vibratoPhase_ += static_cast<float>(2.0 * kPi * params_.vibratoRateHz * interval / sampleRate_);
+    if (vibratoPhase_ > static_cast<float>(2.0 * kPi))
+        vibratoPhase_ -= static_cast<float>(2.0 * kPi);
+    const float vibrato = modWheel_ * params_.vibratoDepthCents * 0.5f * (1.0f - std::cos(vibratoPhase_));
+
+    // ベンドは 10ms で滑らかに追従させる（MIDI の値は階段状なので）
+    const auto smooth = static_cast<float>(1.0 - std::exp(-interval / (0.010 * sampleRate_)));
+    for (std::size_t s = 0; s < strings_.size(); ++s) {
+        auto& st = state_[s];
+        const float target = channelBend_[static_cast<std::size_t>(st.channel)] * params_.bendRangeSemitones;
+        st.bendSemitones += smooth * (target - st.bendSemitones);
+        strings_[s].setPitchOffsetCents(st.bendSemitones * 100.0f + vibrato);
     }
 }
 
 void Guitar::render(float* out, int numSamples)
 {
     for (int i = 0; i < numSamples; ++i) {
+        if (--controlCounter_ <= 0) {
+            updateControls();
+            controlCounter_ = GuitarString::kControlInterval;
+        }
+        ++clock_;
+
         // 各ピックアップの起電力 = 全弦の寄与の合計（磁気的にはほぼ独立に足し合わさる）
         float emf[kNumPickups] { 0.0f, 0.0f, 0.0f };
         for (std::size_t s = 0; s < strings_.size(); ++s) {
@@ -161,8 +366,10 @@ void Guitar::render(float* out, int numSamples)
             if (!str.isActive())
                 continue;
             const float y = str.process();
+            const float period = str.currentPeriod();
             for (std::size_t k = 0; k < kNumPickups; ++k) {
-                const float velocity = y - str.tap(pickupDelay_[s][k]);
+                const float delay = std::max(2.0f, state_[s].pickupRatio[k] * period);
+                const float velocity = y - str.tap(delay);
                 emf[k] += sensors_[s][k].process(velocity, magnetic_);
             }
         }

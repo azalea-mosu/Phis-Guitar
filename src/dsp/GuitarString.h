@@ -4,13 +4,17 @@
 //
 // 1 つの「偏波（振動方向）」のループ:
 //
-//   励振 ──►(+)───────────────────────────────────────┬──► 出力
-//            ▲                                         │
-//            │                                    [遅延線 N]   整数サンプル
-//            │                                         │
-//         [損失]◄──[分散 AP×16]◄──[小数遅延 AP]◄────────┘
+//   励振 ──►(+)──────────────────────────────────┬──► 出力
+//            ▲                                    │
+//            │                          [遅延線 D]  5 次ラグランジュ補間で読む
+//            │                                    │  （D は毎サンプル動かせる）
+//         [損失]◄──────[分散 AP×16]◄──────────────┘
 //
-//   ループ 1 周の遅延 = N + 小数遅延 + 分散 + 損失フィルタの遅れ = 1 周期
+//   ループ 1 周の遅延 = D + 分散 + 損失フィルタの遅れ = 1 周期
+//
+// 音程は 16 サンプルごとに計算し直す（コントロールレート）:
+//   周波数 = 押さえたフレットの音 × ベンド・ビブラート × (1 + 張力変化)
+// その間は D を直線で動かすので、音程は滑らかに変わる。
 //
 // 弦は縦（指板に垂直）と横（指板に平行）の 2 方向に振動し、両者は周波数・減衰が
 // わずかに違う。このループを 2 つ持ち、ピックアップは主に縦方向を拾う。
@@ -33,7 +37,7 @@ struct PluckParams {
 
 // 弦の減衰特性
 struct DecayParams {
-    float sustainT60 = 6.0f;  // 6 弦開放の基音が -60dB になるまでの秒数
+    float sustainT60 = 6.0f;     // 6 弦開放の基音が -60dB になるまでの秒数
     float highFreqRatio = 0.15f; // 4kHz 付近の T60 = sustainT60 × この比
 };
 
@@ -42,15 +46,28 @@ public:
     // 分散用オールパスの段数。段数が多いほど低い倍音のずれを正確に再現できる。
     // 1 段 ≒ 1 サンプル以上の遅延になるので、最高音 (約 1.5kHz) の周期に収まる数にする。
     static constexpr int kDispersionStages = 16;
+    // 音程を計算し直す間隔 [サンプル]
+    static constexpr int kControlInterval = 16;
 
     void prepare(double sampleRate, float lowestFrequencyHz);
     void reset();
 
+    // ピッキング。鳴っている弦を弾き直すときは、前の振動を 1/4 に弱めてから新しい振動を足す
+    // （ピックが当たると前の振動はほぼ止まる）。
     // inharmonicity: 非調和性係数 B。n 倍音の周波数 = n·f·√(1+B·n²)
     void pluck(float frequencyHz, float inharmonicity, const PluckParams& params, std::uint32_t seed);
+
+    // ハンマリング / プリング: 弾き直さずに押さえるフレットだけ変える。
+    // strength: 指が弦を叩く・はじく強さ（小さな励振として足す）
+    void legato(float frequencyHz, float inharmonicity, float strength, std::uint32_t seed);
+
     void release(); // ノートオフ: 左手を浮かせて弦をミュートする
+    bool isReleased() const { return released_; }
 
     void setDecay(const DecayParams& decay);
+    void setPalmMute(float amount);             // 0..1
+    void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
+    void setPitchOffsetCents(float cents) { pitchOffsetCents_ = cents; } // ベンド + ビブラート
 
     float process(); // 1 サンプル進めて出力を返す（ブリッジ側から見た弦の波）
 
@@ -58,27 +75,32 @@ public:
     float tap(float delay) const { return history_.readCubic(delay); }
 
     bool isActive() const { return active_; }
+    float baseFrequency() const { return frequency_; }
+    // ベンドや張力変化を含めた、いまの周期 [サンプル]
+    float currentPeriod() const { return currentPeriod_; }
 
-    // テスト・解析用: 設計された分散オールパスの係数
+    // テスト・解析用
     float dispersionCoefficient() const { return pol_[0].dispersion[0].a; }
+    float currentPitchRatio() const { return currentRatio_; }
 
 private:
     // 1 つの振動方向ぶんのループ
     struct Polarization {
         DelayLine delay;
-        std::size_t intDelay = 1;
-        FirstOrderAllpass fractional;
+        float loopDelay = 100.0f; // 遅延線を読む位置 [サンプル, 小数]
+        float loopDelayStep = 0.0f; // 1 サンプルごとの変化量（直線補間）
         std::array<FirstOrderAllpass, kDispersionStages> dispersion;
         LossFilter loss;
 
-        float frequency = 110.0f; // この偏波の周波数
-        float t60Scale = 1.0f;    // この偏波の減衰時間の倍率
+        float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
+        float t60Scale = 1.0f; // この偏波の減衰時間の倍率
 
         void resetState();
+        void scaleState(float k);
         float process(float input)
         {
-            float x = delay.readInt(intDelay);
-            x = fractional.process(x);
+            float x = delay.readLagrange5(loopDelay);
+            loopDelay += loopDelayStep;
             for (auto& ap : dispersion)
                 x = ap.process(x);
             x = loss.process(x);
@@ -89,7 +111,9 @@ private:
     };
 
     void buildExcitation(float period, const PluckParams& p);
-    void configureLoop(Polarization& pol); // 損失と音程を (再) 計算
+    void setFret(float frequencyHz, float inharmonicity); // 分散と損失を設計し直す
+    void configureLoss(Polarization& pol);
+    void updatePitch(bool immediate); // コントロールレートの音程計算
 
     double sampleRate_ = 48000.0;
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
@@ -102,10 +126,22 @@ private:
     std::size_t excitationLength_ = 0;
     std::size_t excitationPos_ = 0;
 
-    float frequency_ = 110.0f;
+    float frequency_ = 110.0f; // 押さえたフレットの音
     float inharmonicity_ = 0.0f;
     float dispersionA_ = 0.0f;
+    float maxLoopDelay_ = 1000.0f;
+
+    // 音程の動き
+    float pitchOffsetCents_ = 0.0f;
+    float tensionCoefficient_ = 0.0f;
+    float meanSquare_ = 0.0f;     // 波の二乗平均（張力変化の元）
+    float meanSquareCoeff_ = 0.01f;
+    float currentRatio_ = 1.0f;
+    float currentPeriod_ = 100.0f;
+    int controlCounter_ = 0;
+
     DecayParams decay_;
+    float palmMute_ = 0.0f;
     bool released_ = false;
     bool active_ = false;
 

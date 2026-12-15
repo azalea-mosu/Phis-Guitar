@@ -39,6 +39,7 @@ public:
     }
 
     void reset() { displacement_ = 0.0f; }
+    void scale(float k) { displacement_ *= k; } // 弾き直しで前の振動が弱まったとき
 
     // velocity: ピックアップ位置での弦の速度（任意単位）。戻り値: 相対的な起電力
     float process(float velocity, const MagneticParams& p)

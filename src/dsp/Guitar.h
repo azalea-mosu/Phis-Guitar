@@ -1,9 +1,14 @@
 #pragma once
 // ============================================================================
-// Guitar: 6 本の弦をまとめ、MIDI ノートを「どの弦の何フレットか」に割り当てる
+// Guitar: 6 本の弦をまとめ、MIDI の演奏情報を「ギターの動作」に翻訳する
+//
+//   - ノート → どの弦の何フレットか（自動 / MIDI チャンネルで指定）
+//   - 押さえたまま次の音 → ハンマリング / プリング（弾き直さずにフレットだけ変える）
+//   - ピッチベンド → チョーキング、モジュレーション → ビブラート
+//   - サステインペダル → レットリング（鍵盤を離しても弦をミュートしない）
 //
 // ギターは「弦 1 本につき同時に 1 音」しか出せない。シンセのボイス管理と違い、
-// 同じ弦で新しい音を弾けば前の音は止まる。これを最初から構造に入れておく。
+// 同じ弦で新しい音を弾けば前の音は止まる。
 // JUCE に依存しない純粋な C++ なので、プラグインからも WAV 書き出しツールからも使える。
 // ============================================================================
 
@@ -26,9 +31,18 @@ struct GuitarParams {
     // ---- ピックアップと回路 ----
     StratControls controls;       // セレクター、ボリューム、トーン、ケーブル
     float pickupHeightMm = 2.5f;  // 弦とポールピースの距離
+
+    // ---- 演奏 ----
+    float palmMute = 0.0f;           // 0..1
+    float pitchGlide = 1.0f;         // 張力変化の強さ（1 = 標準）
+    float vibratoDepthCents = 40.0f; // モジュレーションホイール最大時の揺れ幅
+    float vibratoRateHz = 5.5f;
+    float bendRangeSemitones = 2.0f; // ピッチベンド最大時
+    bool autoLegato = true;          // 押さえたまま弾いた音をハンマリング/プリングにする
+    int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
 };
 
-// 弦 1 本の物理的な仕様。非調和性係数 B の計算に使う。
+// 弦 1 本の物理的な仕様。非調和性係数 B と張力変化の計算に使う。
 struct StringSpec {
     int openNote;          // 開放弦の MIDI ノート
     double coreDiameterMm; // 芯線の直径（巻弦は芯線、プレーン弦は弦そのもの）
@@ -40,22 +54,48 @@ public:
     // constexpr: コンパイル時に決まる定数。配列サイズなどに使える。
     static constexpr int kNumStrings = 6;
     static constexpr int kNumFrets = 22;
+    static constexpr int kNumPickups = 3; // ブリッジ, ミドル, ネック
+    static constexpr int kMaxHeldPerString = 4;
 
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
 
-    void noteOn(int midiNote, float velocity);
-    void noteOff(int midiNote);
+    // channel は MIDI チャンネル 1〜16（ベンドの適用先と、弦指定モードで使う）
+    void noteOn(int midiNote, float velocity, int channel = 1);
+    void noteOff(int midiNote, int channel = 1);
+    void pitchBend(int channel, float value); // value: -1..+1
+    void modWheel(float value);               // 0..1
+    void sustainPedal(bool down);
     void allNotesOff();
 
     // numSamples 分のモノラル信号を out に書く（上書き）
     void render(float* out, int numSamples);
 
-    static constexpr int kNumPickups = 3; // ブリッジ, ミドル, ネック
+    // テスト用: いま音が出ている弦の数 / ある弦のいまの音程比
+    int activeStringCount() const;
+    float stringPitchRatio(int stringIndex) const { return strings_[static_cast<std::size_t>(stringIndex)].currentPitchRatio(); }
+    int stringOfLastNote() const { return lastString_; }
 
 private:
+    // 弦ごとの演奏状態
+    struct StringState {
+        std::array<int, kMaxHeldPerString> held {}; // 押さえている鍵盤（最後が今鳴っている音）
+        int numHeld = 0;
+        int channel = 1;
+        float velocity = 0.8f;
+        bool pendingRelease = false; // サステインペダルで止めるのを保留中
+        std::uint64_t lastNoteOn = 0;
+        float bendSemitones = 0.0f;  // 滑らかにしたベンド量
+        std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
+    };
+
     int chooseString(int midiNote) const;
+    int findLegatoString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;
+    void setFretGeometry(int stringIndex, int fret);
+    void playLegato(int stringIndex, int midiNote, float strength);
+    void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
+    std::uint32_t nextSeed(int stringIndex);
 
     // ストラト標準: スケール 25.5インチ (648mm)、ゲージ .010-.046、レギュラーチューニング。
     // 芯線径・張力は一般的な弦メーカーの公表値に近い概算。6 弦 (低音 E) → 1 弦の順。
@@ -69,6 +109,7 @@ private:
         { 64, 0.254, 72.6 }, // E4 .010
     } };
     std::array<double, kNumStrings> openInharmonicity_ {};
+    std::array<double, kNumStrings> tensionFactor_ {}; // 張力変化の弦ごとの係数（6 弦 = 1）
 
     // ピックアップ中心までのブリッジ（サドル）からの距離 [mm]。[弦][ピックアップ]
     // ブリッジ側は斜めに付いていて、高音弦ほどブリッジに近い。概算値。
@@ -80,17 +121,23 @@ private:
         { 39.0, 99.0, 158.0 },
         { 37.0, 99.0, 158.0 }, // 1 弦
     };
-    // 各弦・各ピックアップで「何サンプル前の出力を引くか」（櫛形フィルタの遅延）
-    std::array<std::array<float, kNumPickups>, kNumStrings> pickupDelay_ {};
+
+    std::array<GuitarString, kNumStrings> strings_;
+    std::array<StringState, kNumStrings> state_ {};
     std::array<std::array<MagneticPickup, kNumPickups>, kNumStrings> sensors_ {};
     MagneticParams magnetic_;
     StratCircuit circuit_;
-    double sampleRate_ = 48000.0;
-    std::array<GuitarString, kNumStrings> strings_;
-    // 各弦で今押さえている（鍵盤を押している）ノート。-1 なら押さえていない
-    std::array<int, kNumStrings> heldNote_ { -1, -1, -1, -1, -1, -1 };
 
     GuitarParams params_;
+    double sampleRate_ = 48000.0;
+    std::uint64_t clock_ = 0;          // 経過サンプル数
+    std::uint64_t lastNoteOnClock_ = 0;
+    int controlCounter_ = 0;
+    std::array<float, 17> channelBend_ {}; // [1..16] 半音
+    float modWheel_ = 0.0f;
+    float vibratoPhase_ = 0.0f;
+    bool sustain_ = false;
+    int lastString_ = -1;
     std::uint32_t pluckCounter_ = 0;
 };
 

@@ -9,15 +9,28 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-// 横方向の振動は縦方向よりわずかに高く（約 1.4 セント）、長く響く。
+// 横方向の振動は縦方向とわずかに周波数が違い、長く響く。
 // ブリッジやナットの支え方が方向によって違うために起きる現象で、
-// 2 つが重なることで、ゆっくりしたうなりや「二段階の減衰」が生まれる。
-constexpr float kHorizontalDetune = 1.0008f;
+// 2 つが重なることで、うなりや「二段階の減衰」が生まれる。
+// 差はセントではなく Hz で決める（セントだと低音弦ではうなりが遅すぎて聞こえない）。
+//   差 = 0.3Hz + 周波数の 0.06%   → 6 弦開放で約 0.35Hz（約 3 秒周期のうなり）
+constexpr float kPolarizationSplitHz = 0.3f;
+constexpr float kPolarizationSplitRatio = 0.0006f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
 // ミュート（ノートオフ）時の減衰時間
 constexpr float kReleaseT60 = 0.10f;
 constexpr float kReleaseT60High = 0.03f;
+
+// パームミュート（右手の側面をブリッジ付近に当てた状態）の減衰時間
+constexpr float kPalmMuteT60 = 0.35f;
+constexpr float kPalmMuteT60High = 0.04f;
+
+// 弾き直したとき、前の振動をどれだけ残すか
+constexpr float kRepluckRemain = 0.25f;
+
+// ベンドでどこまで音程を上げられるか（分散フィルタの遅延の予算を決める）
+constexpr float kMaxBendUpRatio = 1.19f; // 3 半音
 
 float nextNoise(std::uint32_t& state)
 {
@@ -124,18 +137,31 @@ double designDispersion(double f0, double B, double fs, int stages, double maxDe
 void GuitarString::Polarization::resetState()
 {
     delay.clear();
-    fractional.reset();
     for (auto& ap : dispersion)
         ap.reset();
     loss.reset();
 }
 
+void GuitarString::Polarization::scaleState(float k)
+{
+    // 線形なシステムなので、状態（遅延線とフィルタの内部値）を全部 k 倍すれば、
+    // この先の振動もそのまま k 倍になる
+    delay.scale(k);
+    for (auto& ap : dispersion) {
+        ap.x1 *= k;
+        ap.y1 *= k;
+    }
+    loss.y1 *= k;
+}
+
 void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
 {
     sampleRate_ = sampleRate;
-    const auto maxPeriod = static_cast<std::size_t>(sampleRate / lowestFrequencyHz) + 8;
+    // 最低音をさらに少し下げても（将来のアーム・ダウンチューニング）収まるよう余裕を持たせる
+    const auto maxPeriod = static_cast<std::size_t>(sampleRate / lowestFrequencyHz) + 16;
     for (auto& pol : pol_)
         pol.delay.allocate(maxPeriod);
+    maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
     history_.allocate(maxPeriod + 4);
     excitation_.assign(maxPeriod, 0.0f);
     envelopeDecay_ = std::exp(-1.0f / (0.05f * static_cast<float>(sampleRate)));
@@ -149,25 +175,31 @@ void GuitarString::reset()
     history_.clear();
     excitationPos_ = excitationLength_ = 0;
     envelope_ = 0.0f;
+    meanSquare_ = 0.0f;
     active_ = false;
 }
 
-void GuitarString::configureLoop(Polarization& pol)
+void GuitarString::configureLoss(Polarization& pol)
 {
     const double fs = sampleRate_;
-    const double f = pol.frequency;
-    const double period = fs / f;
+    const double f = frequency_ + pol.detuneHz;
     const double w0 = 2.0 * kPi * f / fs;
 
     // ---- 減衰時間（T60）を決める ----
     // 高い音ほど短く響く傾向を、6 弦開放 (82.41Hz) を基準にした緩いべき乗で表す
-    double t60Low, t60High;
+    double t60Low = decay_.sustainT60 * std::pow(82.41 / f, 0.4) * pol.t60Scale;
+    double t60High = std::min(static_cast<double>(decay_.sustainT60 * decay_.highFreqRatio) * pol.t60Scale, t60Low);
+
+    // パームミュート: 通常の値とミュート時の値を「対数的に」混ぜる（効き方が自然になる）
+    if (palmMute_ > 0.0f) {
+        const double m = palmMute_;
+        t60Low = std::pow(t60Low, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60), m);
+        t60High = std::pow(t60High, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60High), m);
+        t60High = std::min(t60High, t60Low);
+    }
     if (released_) {
-        t60Low = kReleaseT60;
-        t60High = kReleaseT60High;
-    } else {
-        t60Low = decay_.sustainT60 * std::pow(82.41 / f, 0.4) * pol.t60Scale;
-        t60High = std::min(static_cast<double>(decay_.sustainT60 * decay_.highFreqRatio) * pol.t60Scale, t60Low);
+        t60Low = std::min(t60Low, static_cast<double>(kReleaseT60));
+        t60High = std::min(t60High, static_cast<double>(kReleaseT60High));
     }
 
     // 高域側の基準周波数（4kHz、ただし基音より十分上かつナイキスト未満）
@@ -181,17 +213,49 @@ void GuitarString::configureLoop(Polarization& pol)
     const auto c = LossFilter::design(w0, g0, w1, g1);
     pol.loss.b = static_cast<float>(c.b);
     pol.loss.a = static_cast<float>(c.a);
+}
 
-    // ---- 音程を合わせる ----
-    // フィルタ類が基音で生む遅延を差し引いた残りを、遅延線(整数) + Thiran(小数) で作る
-    const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w0)
-                             + LossFilter::phaseDelay(c.a, w0);
-    const double remaining = period - filterDelay;
-    // Thiran の小数部 d を 0.5〜1.5 に収めるため、整数部は floor(remaining - 0.5)
-    auto n = static_cast<std::size_t>(std::max(1.0, std::floor(remaining - 0.5)));
-    const double d = std::clamp(remaining - static_cast<double>(n), 0.0, 2.0);
-    pol.intDelay = n;
-    pol.fractional.a = static_cast<float>(FirstOrderAllpass::thiranCoefficient(d));
+void GuitarString::updatePitch(bool immediate)
+{
+    // ---- 張力変化（tension modulation）----
+    // 弦が大きく振れると弦が伸びて張力が上がり、音程が上がる。
+    // 伸びは弦の傾きの二乗平均に比例し、傾き = 速度 / 波の速さ なので、
+    // ループを回っている波の二乗平均で表せる（弦ごとの物理定数は係数に含めてある）。
+    const float tension = tensionCoefficient_ * meanSquare_;
+    currentRatio_ = std::exp2(pitchOffsetCents_ / 1200.0f) * (1.0f + tension);
+
+    const double fs = sampleRate_;
+    for (auto& pol : pol_) {
+        const double f = (frequency_ + pol.detuneHz) * currentRatio_;
+        const double w = 2.0 * kPi * f / fs;
+        // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
+        const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
+                                 + LossFilter::phaseDelay(pol.loss.a, w);
+        const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
+        if (immediate) {
+            pol.loopDelay = target;
+            pol.loopDelayStep = 0.0f;
+        } else {
+            pol.loopDelayStep = (target - pol.loopDelay) / static_cast<float>(kControlInterval);
+        }
+    }
+    currentPeriod_ = static_cast<float>(fs / (frequency_ * currentRatio_));
+}
+
+void GuitarString::setFret(float frequencyHz, float inharmonicity)
+{
+    frequency_ = frequencyHz;
+    inharmonicity_ = inharmonicity;
+    const double period = sampleRate_ / frequencyHz;
+    // 分散部に使ってよい遅延: ベンドで最大 3 半音上げても、遅延線（最低 3 サンプル）が残る範囲
+    dispersionA_ = static_cast<float>(designDispersion(frequencyHz, inharmonicity, sampleRate_, kDispersionStages,
+                                                       period / kMaxBendUpRatio - 6.0));
+    for (auto& pol : pol_) {
+        for (auto& ap : pol.dispersion)
+            ap.a = dispersionA_;
+        configureLoss(pol);
+    }
+    meanSquareCoeff_ = static_cast<float>(1.0 / std::max(period, 1.0)); // 約 1 周期で平均
 }
 
 void GuitarString::buildExcitation(float period, const PluckParams& p)
@@ -236,36 +300,64 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
 void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckParams& p, std::uint32_t seed)
 {
     rng_ = seed != 0 ? seed : 1;
-    frequency_ = frequencyHz;
-    inharmonicity_ = inharmonicity;
     released_ = false;
 
-    const float period = static_cast<float>(sampleRate_) / frequencyHz;
-    // 分散部に使ってよい遅延: 周期から Thiran(最大1.5) + 遅延線(最低1) + 余裕を引いた分
-    dispersionA_ = static_cast<float>(
-        designDispersion(frequencyHz, inharmonicity, sampleRate_, kDispersionStages, period - 4.0));
+    // 縦と横の周波数の差（毎回少しばらつく）。2 つの重み付き平均が目標の音程になるよう、
+    // 主に聞こえる縦を少し下、横を上に置く
+    const float split = (kPolarizationSplitHz + kPolarizationSplitRatio * frequencyHz) * (1.0f + 0.3f * nextNoise(rng_));
+    pol_[0].detuneHz = -0.2f * split;
+    pol_[1].detuneHz = 0.8f * split;
+    pol_[0].t60Scale = 1.0f;
+    pol_[1].t60Scale = kHorizontalT60Scale;
 
-    for (int i = 0; i < 2; ++i) {
-        auto& pol = pol_[static_cast<std::size_t>(i)];
-        pol.frequency = frequencyHz * (i == 0 ? 1.0f : kHorizontalDetune);
-        pol.t60Scale = (i == 0 ? 1.0f : kHorizontalT60Scale);
-        for (auto& ap : pol.dispersion)
-            ap.a = dispersionA_;
-        // TODO(ステップ5): 鳴っている弦を弾き直すとき、今は振動を即座に消している。
-        pol.resetState();
-        configureLoop(pol);
+    if (active_) {
+        // 鳴っている弦を弾き直す: ピックが当たった瞬間に前の振動はほぼ止まる
+        for (auto& pol : pol_)
+            pol.scaleState(kRepluckRemain);
+        history_.scale(kRepluckRemain);
+        meanSquare_ *= kRepluckRemain * kRepluckRemain;
+    } else {
+        for (auto& pol : pol_)
+            pol.resetState();
+        history_.clear();
+        meanSquare_ = 0.0f;
     }
+    setFret(frequencyHz, inharmonicity);
+    updatePitch(true);
+    controlCounter_ = kControlInterval;
 
     // ピックが弦を押す角度で、縦と横への振り分けが決まる（毎回少しばらつく）
     const float angle = 0.6f + 0.25f * nextNoise(rng_); // 約 35° ± 14°
     polGain_[0] = std::cos(angle);
     polGain_[1] = std::sin(angle);
 
-    history_.clear();
-    buildExcitation(period, p);
+    buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
     excitationPos_ = 0;
     active_ = true;
     envelope_ = 1.0f;
+}
+
+void GuitarString::legato(float frequencyHz, float inharmonicity, float strength, std::uint32_t seed)
+{
+    if (!active_)
+        return;
+    rng_ = seed != 0 ? seed : 1;
+    released_ = false;
+
+    // フレットが変わる = 振動する長さが一瞬で変わる。遅延も一気に切り替える。
+    setFret(frequencyHz, inharmonicity);
+    updatePitch(true);
+    controlCounter_ = kControlInterval;
+
+    // 指がフレットを叩く（ハンマリング）/ はじく（プリング）小さな励振。
+    // 指は柔らかく、弦のフレット寄りの位置に当たるので、暗めで短いパルスにする。
+    PluckParams p;
+    p.velocity = std::clamp(strength, 0.0f, 1.0f);
+    p.pluckPosition = 0.06f;
+    p.brightness = 0.15f;
+    buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
+    excitationPos_ = 0;
+    envelope_ = std::max(envelope_, 0.5f);
 }
 
 void GuitarString::release()
@@ -274,7 +366,7 @@ void GuitarString::release()
         return;
     released_ = true;
     for (auto& pol : pol_)
-        configureLoop(pol);
+        configureLoss(pol);
 }
 
 void GuitarString::setDecay(const DecayParams& decay)
@@ -284,13 +376,34 @@ void GuitarString::setDecay(const DecayParams& decay)
     decay_ = decay;
     if (active_)
         for (auto& pol : pol_)
-            configureLoop(pol);
+            configureLoss(pol);
+}
+
+void GuitarString::setPalmMute(float amount)
+{
+    amount = std::clamp(amount, 0.0f, 1.0f);
+    if (amount == palmMute_)
+        return;
+    palmMute_ = amount;
+    if (active_)
+        for (auto& pol : pol_)
+            configureLoss(pol);
+}
+
+void GuitarString::setTensionModulation(float coefficient)
+{
+    tensionCoefficient_ = coefficient;
 }
 
 float GuitarString::process()
 {
     if (!active_)
         return 0.0f;
+
+    if (--controlCounter_ <= 0) {
+        updatePitch(false);
+        controlCounter_ = kControlInterval;
+    }
 
     float input = 0.0f;
     if (excitationPos_ < excitationLength_)
@@ -300,6 +413,9 @@ float GuitarString::process()
     const float h = pol_[1].process(input * polGain_[1]);
     const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
     history_.write(out);
+
+    // 張力は縦と横、両方の振動で伸びた分の合計で決まる
+    meanSquare_ += meanSquareCoeff_ * (v * v + h * h - meanSquare_);
 
     envelope_ = std::max(std::abs(out), envelope_ * envelopeDecay_);
     if (excitationPos_ >= excitationLength_ && envelope_ < 1e-5f)

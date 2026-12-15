@@ -91,6 +91,7 @@ std::vector<float> renderChord(int selector, float heightMm, int note = -1, doub
     p.controls.selector = selector;
     p.pickupHeightMm = heightMm;
     p.stiffness = 0.0f; // 倍音をちょうど整数倍にして測りやすくする
+    p.pitchGlide = 0.0f; // 張力のうねりで倍音の周波数が動かないようにする
     g.setParams(p);
     g.prepare(fs);
     if (note >= 0)

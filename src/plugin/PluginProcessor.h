@@ -83,6 +83,13 @@ private:
     std::atomic<float>* tone2Param_ = nullptr;
     std::atomic<float>* pickupHeightParam_ = nullptr;
     std::atomic<float>* cableParam_ = nullptr;
+    std::atomic<float>* palmMuteParam_ = nullptr;
+    std::atomic<float>* pitchGlideParam_ = nullptr;
+    std::atomic<float>* vibratoDepthParam_ = nullptr;
+    std::atomic<float>* vibratoRateParam_ = nullptr;
+    std::atomic<float>* bendRangeParam_ = nullptr;
+    std::atomic<float>* legatoParam_ = nullptr;
+    std::atomic<float>* stringModeParam_ = nullptr;
 
     // 音量を急に変えるとプチッと鳴るので、数十 ms かけて滑らかに変える
     juce::SmoothedValue<float> outputGain_;

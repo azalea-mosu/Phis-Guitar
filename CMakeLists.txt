@@ -43,6 +43,10 @@ add_executable(phis_tests_pickup tests/test_pickup.cpp)
 target_link_libraries(phis_tests_pickup PRIVATE phis_dsp)
 add_test(NAME pickup_circuit COMMAND phis_tests_pickup)
 
+add_executable(phis_tests_performance tests/test_performance.cpp)
+target_link_libraries(phis_tests_performance PRIVATE phis_dsp)
+add_test(NAME performance COMMAND phis_tests_performance)
+
 # ----------------------------------------------------------------------------
 # プラグイン本体（JUCE を GitHub から自動取得）
 # ----------------------------------------------------------------------------

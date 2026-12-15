@@ -6,9 +6,9 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     , keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
-    // 先頭 6 個が上段（弦）、残りが下段（セレクターの右に並ぶ）
+    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残りが下段（演奏）
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 11> defs { {
+    const std::array<Def, 16> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
@@ -20,6 +20,11 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         { "tone2", "Tone 2 (M/B)" },
         { "cable", "Cable" },
         { "output", "Output" },
+        { "palmMute", "Palm Mute" },
+        { "pitchGlide", "Pitch Glide" },
+        { "vibratoDepth", "Vib Depth" },
+        { "vibratoRate", "Vib Rate" },
+        { "bendRange", "Bend Range" },
     } };
 
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
@@ -46,12 +51,22 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     selectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "selector", selector_);
 
+    // 演奏: レガート（トグル）と弦の選び方（ドロップダウン）
+    addAndMakeVisible(legatoButton_);
+    legatoAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor_.apvts, "legato", legatoButton_);
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("stringMode")))
+        stringMode_.addItemList(choice->choices, 1);
+    addAndMakeVisible(stringMode_);
+    stringModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processor_.apvts, "stringMode", stringMode_);
+
     // ギターの音域 E2(40) 〜 E6(88) あたりを表示
     keyboard_.setAvailableRange(40, 88);
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(780, 420);
+    setSize(780, 580);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -70,7 +85,7 @@ void PhisGuitarEditor::resized()
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 29.0f); // E2〜E6 の白鍵 29 個で幅いっぱい
 
-    const int rowHeight = area.getHeight() / 2;
+    const int rowHeight = area.getHeight() / 3;
     const int w = area.getWidth() / kKnobsPerRow;
     auto placeKnob = [](Knob& k, juce::Rectangle<int> cell) {
         cell = cell.reduced(6);
@@ -83,11 +98,19 @@ void PhisGuitarEditor::resized()
     for (std::size_t i = 0; i < kKnobsPerRow; ++i)
         placeKnob(knobs_[i], top.removeFromLeft(w));
 
-    // 下段: セレクター + ボリューム、トーン、ケーブル、出力
-    auto bottom = area;
-    auto selectorCell = bottom.removeFromLeft(w).reduced(6);
+    // 中段: セレクター + ボリューム、トーン、ケーブル、出力
+    auto middle = area.removeFromTop(rowHeight);
+    auto selectorCell = middle.removeFromLeft(w).reduced(6);
     selectorLabel_.setBounds(selectorCell.removeFromTop(20));
     selector_.setBounds(selectorCell.withSizeKeepingCentre(selectorCell.getWidth(), 26));
-    for (std::size_t i = kKnobsPerRow; i < knobs_.size(); ++i)
+    for (std::size_t i = kKnobsPerRow; i < 2 * kKnobsPerRow - 1; ++i)
+        placeKnob(knobs_[i], middle.removeFromLeft(w));
+
+    // 下段: 演奏。5 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
+    auto bottom = area;
+    for (std::size_t i = 2 * kKnobsPerRow - 1; i < knobs_.size(); ++i)
         placeKnob(knobs_[i], bottom.removeFromLeft(w));
+    auto optionCell = bottom.reduced(6);
+    legatoButton_.setBounds(optionCell.removeFromTop(optionCell.getHeight() / 2).withSizeKeepingCentre(optionCell.getWidth(), 26));
+    stringMode_.setBounds(optionCell.withSizeKeepingCentre(optionCell.getWidth(), 26));
 }

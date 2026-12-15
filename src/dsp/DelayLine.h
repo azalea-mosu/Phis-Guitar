@@ -41,6 +41,49 @@ public:
     // delay サンプル前に書いた値を読む（整数遅延, delay >= 1）
     float readInt(std::size_t delay) const { return buffer_[(writePos_ - delay) & mask_]; }
 
+    // 小数遅延を 5 次ラグランジュ補間で読む（delay >= 3）。
+    // 周りの 6 点を通る 5 次式で補間する。弦ループの中で使い、遅延を毎サンプル動かせる
+    // （ベンド、ビブラート、張力変化）。オールパス補間と違って内部状態を持たないので、
+    // 遅延をいつ・どれだけ動かしてもノイズが出ない。
+    // 代わりに高域がわずかに減衰する: 48kHz・8kHz で 1 周あたり最大 0.05dB。
+    float readLagrange5(float delay) const
+    {
+        // 補間点が 6 点の真ん中の区間に来るように、遅延 whole-2 〜 whole+3 の点を使う
+        const auto whole = static_cast<std::size_t>(delay);
+        const float D = 2.0f + (delay - static_cast<float>(whole)); // 6 点の中での位置 (2〜3)
+        float x[6];
+        for (std::size_t k = 0; k < 6; ++k)
+            x[k] = readInt(whole - 2 + k);
+
+        // ラグランジュ係数 h_k = Π_{m≠k} (D - m) / (k - m)
+        // 分子は「全部の (D - m) の積から (D - k) を抜いたもの」なので、
+        // 左からの累積積と右からの累積積を使うと割り算なしで求まる。
+        float t[6];
+        for (int m = 0; m < 6; ++m)
+            t[m] = D - static_cast<float>(m);
+        float left[6], right[6];
+        left[0] = 1.0f;
+        for (int m = 1; m < 6; ++m)
+            left[m] = left[m - 1] * t[m - 1];
+        right[5] = 1.0f;
+        for (int m = 4; m >= 0; --m)
+            right[m] = right[m + 1] * t[m + 1];
+        // 分母 Π_{m≠k} (k - m) は定数: k = 0..5 で -120, 24, -12, 12, -24, 120
+        constexpr float invDen[6] = { -1.0f / 120.0f, 1.0f / 24.0f, -1.0f / 12.0f,
+                                      1.0f / 12.0f, -1.0f / 24.0f, 1.0f / 120.0f };
+        float y = 0.0f;
+        for (int k = 0; k < 6; ++k)
+            y += left[k] * right[k] * invDen[k] * x[k];
+        return y;
+    }
+
+    // バッファ全体を k 倍する（鳴っている弦を弾き直すとき、前の振動を弱めるのに使う）
+    void scale(float k)
+    {
+        for (auto& v : buffer_)
+            v *= k;
+    }
+
     // 小数遅延を 3 次ラグランジュ補間で読む（delay >= 2）。
     // 周りの 4 点を通る 3 次式で補間するので、線形補間より高域の誤差がずっと小さい。
     // ループの外（1 回しか通らない処理）で小数遅延が欲しいときに使う。

@@ -1,7 +1,8 @@
 #pragma once
 // ============================================================================
-// PluginEditor: 仮の GUI（2 段）と画面鍵盤（スタンドアロンでの試奏用）
-//   上段: 弦とピッキング   下段: ギター本体の操作部（実機と同じもの）
+// PluginEditor: 仮の GUI（3 段）と画面鍵盤（スタンドアロンでの試奏用）
+//   上段: 弦とピッキング   中段: ギター本体の操作部（実機と同じもの）
+//   下段: 演奏（ミュート、張力のうねり、ビブラート、ベンド、レガート、弦の選び方）
 // 見た目は後回し。今は「音を確かめられること」が目的。
 // ============================================================================
 
@@ -31,12 +32,18 @@ private:
     static constexpr int kKnobsPerRow = 6;
 
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 11> knobs_;
+    std::array<Knob, 16> knobs_;
 
     // ピックアップセレクター（5 択）はドロップダウンで
     juce::ComboBox selector_;
     juce::Label selectorLabel_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> selectorAttachment_;
+
+    // 演奏: オン / オフはトグルボタン、弦の選び方はドロップダウン
+    juce::ToggleButton legatoButton_ { "Auto Legato" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> legatoAttachment_;
+    juce::ComboBox stringMode_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stringModeAttachment_;
 
     juce::MidiKeyboardComponent keyboard_;
 

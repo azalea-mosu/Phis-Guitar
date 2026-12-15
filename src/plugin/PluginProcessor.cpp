@@ -17,6 +17,13 @@ constexpr const char* tone1 = "tone1";
 constexpr const char* tone2 = "tone2";
 constexpr const char* pickupHeight = "pickupHeight";
 constexpr const char* cable = "cable";
+constexpr const char* palmMute = "palmMute";
+constexpr const char* pitchGlide = "pitchGlide";
+constexpr const char* vibratoDepth = "vibratoDepth";
+constexpr const char* vibratoRate = "vibratoRate";
+constexpr const char* bendRange = "bendRange";
+constexpr const char* legato = "legato";
+constexpr const char* stringMode = "stringMode";
 } // namespace ids
 
 PhisGuitarProcessor::PhisGuitarProcessor()
@@ -36,6 +43,13 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     tone2Param_ = apvts.getRawParameterValue(ids::tone2);
     pickupHeightParam_ = apvts.getRawParameterValue(ids::pickupHeight);
     cableParam_ = apvts.getRawParameterValue(ids::cable);
+    palmMuteParam_ = apvts.getRawParameterValue(ids::palmMute);
+    pitchGlideParam_ = apvts.getRawParameterValue(ids::pitchGlide);
+    vibratoDepthParam_ = apvts.getRawParameterValue(ids::vibratoDepth);
+    vibratoRateParam_ = apvts.getRawParameterValue(ids::vibratoRate);
+    bendRangeParam_ = apvts.getRawParameterValue(ids::bendRange);
+    legatoParam_ = apvts.getRawParameterValue(ids::legato);
+    stringModeParam_ = apvts.getRawParameterValue(ids::stringMode);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createParameterLayout()
@@ -90,6 +104,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
         NormalisableRange<float>(50.0f, 2000.0f, 1.0f, 0.5f), 400.0f,
         AudioParameterFloatAttributes().withLabel("pF")));
 
+    // ---- 演奏 ----
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::palmMute, 1 }, "Palm Mute", NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::pitchGlide, 1 }, "Pitch Glide",
+        NormalisableRange<float>(0.0f, 3.0f, 0.01f), 1.0f, AudioParameterFloatAttributes().withLabel("x")));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::vibratoDepth, 1 }, "Vibrato Depth",
+        NormalisableRange<float>(0.0f, 100.0f, 0.1f), 40.0f, AudioParameterFloatAttributes().withLabel("cent")));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::vibratoRate, 1 }, "Vibrato Rate",
+        NormalisableRange<float>(2.0f, 9.0f, 0.01f), 5.5f, AudioParameterFloatAttributes().withLabel("Hz")));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::bendRange, 1 }, "Bend Range",
+        NormalisableRange<float>(1.0f, 12.0f, 1.0f), 2.0f, AudioParameterFloatAttributes().withLabel("st")));
+    // AudioParameterBool: オン / オフのパラメータ
+    layout.add(std::make_unique<AudioParameterBool>(ParameterID { ids::legato, 1 }, "Auto Legato", true));
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::stringMode, 1 }, "String Select", StringArray { "Auto", "MIDI Channel" }, 0));
+
     // 出力は「ケーブルの先の電圧」で 0 dBFS = 1V。アンプシミュの入力に合わせて調整する
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::output, 1 }, "Output",
@@ -120,10 +154,24 @@ void PhisGuitarProcessor::prepareToPlay(double sampleRate, int maximumExpectedSa
 
 void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
 {
+    // MIDI の割り当て:
+    //   ノート         → 弦とフレット（チャンネルはベンドの適用先 / 弦指定モードで使う）
+    //   ピッチベンド   → チョーキング（チャンネルごと）
+    //   CC1  (モジュレーション) → ビブラートの深さ
+    //   CC64 (サステインペダル) → レットリング
+    const int ch = m.getChannel();
     if (m.isNoteOn())
-        guitar_.noteOn(m.getNoteNumber(), m.getFloatVelocity());
+        guitar_.noteOn(m.getNoteNumber(), m.getFloatVelocity(), ch);
     else if (m.isNoteOff())
-        guitar_.noteOff(m.getNoteNumber());
+        guitar_.noteOff(m.getNoteNumber(), ch);
+    else if (m.isPitchWheel())
+        guitar_.pitchBend(ch, static_cast<float>(m.getPitchWheelValue() - 8192) / 8192.0f);
+    else if (m.isControllerOfType(1))
+        guitar_.modWheel(static_cast<float>(m.getControllerValue()) / 127.0f);
+    else if (m.isSustainPedalOn())
+        guitar_.sustainPedal(true);
+    else if (m.isSustainPedalOff())
+        guitar_.sustainPedal(false);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
         guitar_.allNotesOff();
 }
@@ -169,6 +217,13 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.controls.tone1 = tone1Param_->load() / 10.0f;
     params.controls.tone2 = tone2Param_->load() / 10.0f;
     params.controls.cablePf = cableParam_->load();
+    params.palmMute = palmMuteParam_->load();
+    params.pitchGlide = pitchGlideParam_->load();
+    params.vibratoDepthCents = vibratoDepthParam_->load();
+    params.vibratoRateHz = vibratoRateParam_->load();
+    params.bendRangeSemitones = bendRangeParam_->load();
+    params.autoLegato = legatoParam_->load() > 0.5f;
+    params.stringMode = static_cast<int>(stringModeParam_->load());
     guitar_.setParams(params);
     outputGain_.setTargetValue(juce::Decibels::decibelsToGain(outputParam_->load()));
 
