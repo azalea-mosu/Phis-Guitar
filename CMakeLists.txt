@@ -31,6 +31,14 @@ add_executable(phis_render tools/render_demo.cpp)
 target_link_libraries(phis_render PRIVATE phis_dsp)
 
 # ----------------------------------------------------------------------------
+# 自動テスト（ctest で実行）
+# ----------------------------------------------------------------------------
+enable_testing()
+add_executable(phis_tests tests/test_string.cpp)
+target_link_libraries(phis_tests PRIVATE phis_dsp)
+add_test(NAME string_model COMMAND phis_tests)
+
+# ----------------------------------------------------------------------------
 # プラグイン本体（JUCE を GitHub から自動取得）
 # ----------------------------------------------------------------------------
 if(PHIS_BUILD_PLUGIN)

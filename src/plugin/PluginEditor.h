@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// PluginEditor: 仮の GUI。つまみ 4 つと画面鍵盤（スタンドアロンでの試奏用）。
+// PluginEditor: 仮の GUI。つまみ 6 つと画面鍵盤（スタンドアロンでの試奏用）。
 // 見た目は後回し。今は「音を確かめられること」が目的。
 // ============================================================================
 
@@ -28,7 +28,7 @@ private:
     };
 
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 4> knobs_;
+    std::array<Knob, 6> knobs_;
     juce::MidiKeyboardComponent keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)

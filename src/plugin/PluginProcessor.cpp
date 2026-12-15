@@ -6,6 +6,8 @@
 namespace ids {
 // パラメータ ID は保存データのキーになるので、一度決めたら変えない。
 constexpr const char* sustain = "sustain";
+constexpr const char* damping = "damping";
+constexpr const char* stiffness = "stiffness";
 constexpr const char* pluckPos = "pluckPos";
 constexpr const char* brightness = "brightness";
 constexpr const char* output = "output";
@@ -17,6 +19,8 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     , apvts(*this, nullptr, "PARAMS", createParameterLayout())
 {
     sustainParam_ = apvts.getRawParameterValue(ids::sustain);
+    dampingParam_ = apvts.getRawParameterValue(ids::damping);
+    stiffnessParam_ = apvts.getRawParameterValue(ids::stiffness);
     pluckPosParam_ = apvts.getRawParameterValue(ids::pluckPos);
     brightnessParam_ = apvts.getRawParameterValue(ids::brightness);
     outputParam_ = apvts.getRawParameterValue(ids::output);
@@ -32,6 +36,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
         ParameterID { ids::sustain, 1 }, "Sustain",
         NormalisableRange<float>(0.5f, 20.0f, 0.01f, 0.5f), 6.0f,
         AudioParameterFloatAttributes().withLabel("s")));
+
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::damping, 1 }, "Damping",
+        NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
+
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::stiffness, 1 }, "Stiffness",
+        NormalisableRange<float>(0.0f, 3.0f, 0.01f), 1.0f,
+        AudioParameterFloatAttributes().withLabel("x")));
 
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::pluckPos, 1 }, "Pick Position",
@@ -109,6 +122,8 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     // パラメータをブロック先頭で反映
     phis::GuitarParams params;
     params.sustainT60 = sustainParam_->load();
+    params.damping = dampingParam_->load();
+    params.stiffness = stiffnessParam_->load();
     params.pluckPosition = pluckPosParam_->load();
     params.brightness = brightnessParam_->load();
     guitar_.setParams(params);

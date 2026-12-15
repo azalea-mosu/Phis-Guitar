@@ -38,10 +38,13 @@ public:
         writePos_ = (writePos_ + 1) & mask_;
     }
 
-    // delay サンプル前に書いた値を読む（delay = 1 なら直前に書いた値）。
-    // delay が小数のときは前後 2 点を直線で補間する（線形補間）。
-    // 注意: 線形補間は高域を少し削る副作用があり、高音弦ほど響きが短くなる。
-    //       ステップ 3 で allpass 補間に置き換える予定。
+    // delay サンプル前に書いた値を読む（整数遅延, delay >= 1）
+    float readInt(std::size_t delay) const { return buffer_[(writePos_ - delay) & mask_]; }
+
+    // 小数遅延を線形補間で読む。
+    // 注意: 線形補間は高域を削る副作用があるので、弦ループの中では使わない
+    //       （弦ループでは readInt + Thiran オールパスを使う）。
+    //       ビブラートなど遅延を動かす用途のために残してある。
     float read(float delay) const
     {
         const auto whole = static_cast<std::size_t>(delay); // 整数部

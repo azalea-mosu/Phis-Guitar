@@ -72,6 +72,8 @@ private:
     // パラメータの現在値へのポインタ。std::atomic は複数スレッドから
     // 安全に読み書きできる変数（GUI スレッドが書き、オーディオスレッドが読む）。
     std::atomic<float>* sustainParam_ = nullptr;
+    std::atomic<float>* dampingParam_ = nullptr;
+    std::atomic<float>* stiffnessParam_ = nullptr;
     std::atomic<float>* pluckPosParam_ = nullptr;
     std::atomic<float>* brightnessParam_ = nullptr;
     std::atomic<float>* outputParam_ = nullptr;

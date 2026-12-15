@@ -15,9 +15,18 @@
 namespace phis {
 
 struct GuitarParams {
-    float sustainT60 = 6.0f;
+    float sustainT60 = 6.0f;     // 6 弦開放の基音の減衰時間 [秒]
+    float damping = 0.5f;        // 0..1 高域の減衰の速さ（古い弦ほど大きい）
+    float stiffness = 1.0f;      // 非調和性の倍率（1 = 標準的な弦の計算値）
     float pluckPosition = 0.13f;
     float brightness = 0.5f;
+};
+
+// 弦 1 本の物理的な仕様。非調和性係数 B の計算に使う。
+struct StringSpec {
+    int openNote;          // 開放弦の MIDI ノート
+    double coreDiameterMm; // 芯線の直径（巻弦は芯線、プレーン弦は弦そのもの）
+    double tensionN;       // 張力 [N]
 };
 
 class Guitar {
@@ -38,9 +47,20 @@ public:
 
 private:
     int chooseString(int midiNote) const;
+    float inharmonicityFor(int stringIndex, int fret) const;
 
-    // 6 弦 (低音 E) → 1 弦 (高音 E) の開放弦の MIDI ノート番号
-    std::array<int, kNumStrings> openNotes_ { 40, 45, 50, 55, 59, 64 };
+    // ストラト標準: スケール 25.5インチ (648mm)、ゲージ .010-.046、レギュラーチューニング。
+    // 芯線径・張力は一般的な弦メーカーの公表値に近い概算。6 弦 (低音 E) → 1 弦の順。
+    static constexpr double kScaleLengthM = 0.648;
+    std::array<StringSpec, kNumStrings> specs_ { {
+        { 40, 0.508, 75.0 }, // E2 .046 (巻)
+        { 45, 0.457, 84.0 }, // A2 .036 (巻)
+        { 50, 0.406, 82.0 }, // D3 .026 (巻)
+        { 55, 0.432, 74.5 }, // G3 .017 (プレーン)
+        { 59, 0.330, 69.6 }, // B3 .013
+        { 64, 0.254, 72.6 }, // E4 .010
+    } };
+    std::array<double, kNumStrings> openInharmonicity_ {};
     std::array<GuitarString, kNumStrings> strings_;
     // 各弦で今押さえている（鍵盤を押している）ノート。-1 なら押さえていない
     std::array<int, kNumStrings> heldNote_ { -1, -1, -1, -1, -1, -1 };

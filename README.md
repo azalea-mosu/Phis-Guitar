@@ -29,3 +29,9 @@ cmake -S . -B build-dsp -DPHIS_BUILD_PLUGIN=OFF
 cmake --build build-dsp
 build-dsp/phis_render demo.wav
 ```
+
+テスト（音程、倍音の位置、減衰を数値で確認する）:
+
+```
+ctest --test-dir build-dsp --output-on-failure
+```

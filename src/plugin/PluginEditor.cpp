@@ -7,8 +7,10 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
 {
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 4> defs { {
+    const std::array<Def, 6> defs { {
         { "sustain", "Sustain" },
+        { "damping", "Damping" },
+        { "stiffness", "Stiffness" },
         { "pluckPos", "Pick Pos" },
         { "brightness", "Brightness" },
         { "output", "Output" },
@@ -34,7 +36,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(640, 260);
+    setSize(760, 270);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -52,7 +54,7 @@ void PhisGuitarEditor::resized()
     area.removeFromTop(32);                         // タイトル
     keyboard_.setBounds(area.removeFromBottom(80)); // 下段: 鍵盤
 
-    // 残りを横に 4 等分してつまみを置く
+    // 残りを横に等分してつまみを置く
     const int w = area.getWidth() / static_cast<int>(knobs_.size());
     for (auto& k : knobs_) {
         auto cell = area.removeFromLeft(w).reduced(8);
