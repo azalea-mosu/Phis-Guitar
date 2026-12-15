@@ -125,7 +125,7 @@ void Guitar::muteString(int stringIndex, int fret)
     const int touchFret = fret > 0 ? fret : handFret_;
     const double jitter = 0.003 * jitterUnit; // ±2mm
     touch.touchFromBridge = static_cast<float>(std::pow(2.0, -touchFret / 12.0) + 8.0 / (kScaleLengthM * 1000.0) + jitter);
-    touch.damping = params_.muteTouch; // 0.5 だと基音が残りすぎた（ナット側 1/4 に触れると基音は sin² = 0.5 しか吸収されない）
+    touch.damping = params_.muteTouch; // 標準 0.6。弱いほど節以外の倍音もゆっくり消える
     if (fret > 0) {
         // 指がフレットから離れると、弦はナットまでの開放弦の長さに戻る
         touch.openFrequency = midiToHz(specs_[si].openNote);

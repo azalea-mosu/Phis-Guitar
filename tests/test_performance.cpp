@@ -195,6 +195,7 @@ void testTouchHarmonics()
     for (int fret : { 5, 7 }) {
         phis::GuitarParams p;
         p.stringMode = 1;
+        p.muteTouch = 1.0f; // 強く触れて、節の倍音だけが残ることをはっきり確かめる（標準 0.6 だと基音も少し残る）
         auto g = makeGuitar(p);
         g.noteOn(45 + fret, 0.8f, 5); // ch5 = 5 弦
         std::vector<float> x;
