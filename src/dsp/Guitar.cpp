@@ -22,6 +22,10 @@ constexpr double kChordWindowSec = 0.040;
 // ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
 constexpr int kLegatoMaxInterval = 5;
 
+// 右手の角度: 6 弦は 1 弦より何倍ブリッジから遠くを弾くか。
+// 実機の録音（低音弦の倍音の凹み方）から、1 弦 約 85mm / 6 弦 約 130mm と見積もった値。
+constexpr double kPickAngleRatio = 1.5;
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kSteelYoungModulus = 2.0e11; // 鋼のヤング率 [Pa]
 
@@ -94,6 +98,17 @@ void Guitar::setParams(const GuitarParams& params)
         strings_[s].setTensionModulation(
             static_cast<float>(kTensionScale * params_.pitchGlide * tensionFactor_[s]));
     }
+}
+
+float Guitar::pickPositionFor(int stringIndex, int fret) const
+{
+    // Pick Position つまみ = 1 弦を弾く位置（ブリッジからの距離 / スケール長）。
+    // ピックは「ブリッジから何 mm」の場所に当たるので、フレットを押さえて弦が短くなると、
+    // 振動する長さに対する割合は 2^(fret/12) 倍に大きくなる（12 フレットで 2 倍）。
+    // 右手は斜めに構えるので、低音弦ほどブリッジから遠くを弾く。
+    const double angle = 1.0 + (kPickAngleRatio - 1.0) * (kNumStrings - 1 - stringIndex) / (kNumStrings - 1.0);
+    const double fraction = params_.pluckPosition * angle * std::pow(2.0, fret / 12.0);
+    return static_cast<float>(std::min(fraction, 0.5));
 }
 
 float Guitar::inharmonicityFor(int stringIndex, int fret) const
@@ -234,7 +249,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
 
     PluckParams p;
     p.velocity = velocity;
-    p.pluckPosition = params_.pluckPosition;
+    p.pluckPosition = pickPositionFor(s, fret);
     // パームミュート中は手の側面が弦に触れているので、アタックも少し丸くなる
     p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
 

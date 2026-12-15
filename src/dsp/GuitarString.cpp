@@ -272,7 +272,10 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     //   - 1/n   : 高い倍音ほど弱い（自然なはじき音）
     //   - sin項 : 弾いた位置を節にもつ倍音が消える（ブリッジ寄りほど硬い音）
     // が同時に表現される。平均を引いて直流をなくす（実際の弦の速度の平均は 0）。
-    const auto M = std::clamp(static_cast<std::size_t>(std::clamp(p.pluckPosition, 0.02f, 0.5f) * period + 0.5f),
+    // 人間は毎回同じ場所を弾けない: ピックの当たる位置を ±4% ほどばらつかせる。
+    // 位置で決まる倍音の谷（櫛形）が毎回少しずれて、機械的な音色の繰り返しが減る。
+    const float position = std::clamp(p.pluckPosition * (1.0f + 0.04f * nextNoise(rng_)), 0.02f, 0.5f);
+    const auto M = std::clamp(static_cast<std::size_t>(position * period + 0.5f),
                               std::size_t { 1 }, len - 1);
     const float mean = static_cast<float>(M) / static_cast<float>(len);
     for (std::size_t i = 0; i < len; ++i)

@@ -25,7 +25,7 @@ struct GuitarParams {
     float sustainT60 = 8.0f;     // 6 弦開放の基音の減衰時間 [秒]
     float damping = 0.8f;        // 0..1 高域の減衰の速さ（古い弦ほど大きい）
     float stiffness = 1.0f;      // 非調和性の倍率（1 = 標準的な弦の計算値）
-    float pluckPosition = 0.13f;
+    float pluckPosition = 0.13f; // 1 弦を弾く位置（ブリッジからの距離 / スケール長）。低音弦とフレットで自動補正
     float brightness = 0.5f;
 
     // ---- ピックアップと回路 ----
@@ -92,6 +92,7 @@ private:
     int chooseString(int midiNote) const;
     int findLegatoString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;
+    float pickPositionFor(int stringIndex, int fret) const;
     void setFretGeometry(int stringIndex, int fret);
     void playLegato(int stringIndex, int midiNote, float strength);
     void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
