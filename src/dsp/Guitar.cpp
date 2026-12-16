@@ -474,6 +474,12 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.pluckPosition = pickPositionFor(s, fret);
     // パームミュート中は手の側面が弦に触れているので、アタックも少し丸くなる
     p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
+    // ピックが弦を押している時間（高域を丸める）は、振動する長さに比例させる（12 フレットで半分）。
+    // 実機の押弦は、弾いた直後 50ms の 1〜8kHz が持続音に対して開放弦より 6〜7dB 大きく（ほとんどが弦の倍音）、
+    // 最初の 0.25 秒で速く下がっていた。押す時間が同じままだと、押弦の弾いた瞬間が 2〜4dB 小さく暗かった。
+    // （押さえた弦は短いぶん横に硬く、ピックが早く外れる、と考えたが、硬さの違いだけでは説明しきれない。
+    //   弾き方の違いも混ざっているかもしれない）
+    p.pushSec *= std::pow(2.0f, -static_cast<float>(fret) / 12.0f);
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
