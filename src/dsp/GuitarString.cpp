@@ -25,6 +25,14 @@ constexpr float kPolarizationSplitRatio = 0.00006f;
 constexpr float kModeShiftHz = 0.3f;
 constexpr float kHorizontalT60Scale = 1.3f;
 
+// 低音弦の基音の減衰を遅くする（減衰の速さ 1/T60 に掛ける倍率。82Hz でこの値、kLowFreqKneeHz で 1）。
+// 1/T60 ∝ f^0.7 のカーブだけだと、実機の 6・5 弦の基音が短すぎた
+// （開放弦の基音の T60: 実機 6 弦 59 秒・5 弦 47 秒 / モデル 34・34 秒。押弦の巻弦の基音も実機 17 秒 / モデル 11 秒）。
+// 低い周波数ほどボディやブリッジに逃げるエネルギーが少ない、と考えられる。
+// 損失フィルタは 1 次なので、基音だけを伸ばすと 2・3 倍音も少し伸びる（6 弦の 3 倍音は実機 20 秒 / モデル 37 秒）。
+constexpr double kLowFreqRateScale = 0.6;
+constexpr double kLowFreqKneeHz = 200.0;
+
 // 押弦の中域の二段階の減衰（configureLoss の説明）
 constexpr double kFrettedMidCornerHz = 700.0;      // これより上で縦の減衰を速くする
 constexpr double kFrettedHorizontalMidRate = 0.04;
@@ -269,7 +277,10 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     const double r4k = std::max(r82, 1.0 / (decay_.sustainT60 * decay_.highFreqRatio * pol.t60Scale));
     const double p82 = std::pow(82.41, 0.7);
     auto rate = [&](double hz) { // 減衰の速さ 1/T60 [1/秒]
-        return std::max(0.5 * r82, r82 + (r4k - r82) * (std::pow(hz, 0.7) - p82) / (std::pow(fs4k, 0.7) - p82));
+        const double curve = std::max(0.5 * r82, r82 + (r4k - r82) * (std::pow(hz, 0.7) - p82) / (std::pow(fs4k, 0.7) - p82));
+        // 低音の基音だけはさらにゆっくり減る（下の kLowFreqRateScale の説明）。82Hz で ×0.6、200Hz より上は ×1
+        const double t = std::clamp((hz - 82.41) / (kLowFreqKneeHz - 82.41), 0.0, 1.0);
+        return curve * (kLowFreqRateScale + (1.0 - kLowFreqRateScale) * t);
     };
 
     // ---- 巻弦の高域: 3 タップ FIR で上乗せ ----
