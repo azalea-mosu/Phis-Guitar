@@ -79,7 +79,6 @@ constexpr double kDeadSpotRate = 0.07;
 
 // 押弦の中域の二段階の減衰（configureLoss の説明）
 constexpr double kFrettedMidCornerHz = 700.0;      // これより上で縦の減衰を速くする
-constexpr double kFrettedHorizontalMidRate = 0.04; // 横の振動に足す中域の減衰の速さ [1/秒]
 // 押弦したときの縦と横の周波数の差の倍率。開放弦の 0.1 倍にする。
 // 開放弦と同じ差だと、基音のうなりの谷が 1〜2 秒で -10dB 以上沈んでから戻ったが、
 // 実機の押弦の基音はほぼまっすぐ減っていた（指が弦をフレットに押し付けると、縦と横で長さの差がなくなるため、と考える）。
@@ -401,10 +400,11 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // 弾いた直後は速い成分が聞こえ、0.3〜0.5 秒たつとゆっくりの成分に入れ替わる。
     // 速い方を縦（指で押さえている向きなので、指とフレットに強く吸われる）、遅い方を横の振動とした。
     // 遅い成分が高域ほど弱いのは、横に入る励振をローパスに通して作る（pluck の中）。
-    const double midRate = fretted ? (vertical ? fretted_.verticalMidRate : kFrettedHorizontalMidRate) : 0.0;
+    const double midRate = fretted ? (vertical ? fretted_.verticalMidRate : fretted_.horizontalMidRate) : 0.0;
+    const double midCorner = vertical ? kFrettedMidCornerHz : fretted_.horizontalMidCornerHz;
     auto rateFretted = [&](double hz) {
         // 700Hz より下ではほとんど 0、上ではほぼ一定になる急な肩の形（x^6 / (1 + x^6)）
-        const double x = std::pow(hz / kFrettedMidCornerHz, 6.0);
+        const double x = std::pow(hz / midCorner, 6.0);
         return rate(hz) + fretted_.extraRate + midRate * x / (1.0 + x);
     };
     double t60Low = 1.0 / rateFretted(f);   // この弦の基音の T60

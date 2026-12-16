@@ -88,6 +88,8 @@ public:
         float highDbPerPass = 0.0f;  // 縦の振動が高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]
         float verticalMidRate = 0.0f; // 縦の振動だけ、約 600Hz より上に足す減衰の速さ [1/秒]
         float horizontalLpHz = 0.0f; // 横の振動に入る励振のローパス [Hz]（0 = なし）
+        float horizontalMidRate = 0.0f;       // 横の振動だけ、中域より上に足す減衰の速さ [1/秒]
+        float horizontalMidCornerHz = 700.0f; // それが効き始める周波数 [Hz]
     };
     void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
     // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。

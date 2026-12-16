@@ -55,7 +55,15 @@ constexpr float kFrettedHighDb[6] = { 0.05f, 0.06f, 0.08f, 0.055f, 0.005f, 0.0f 
 // 巻弦ではっきりしていて、プレーン弦は弱かった。
 constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0.15f };
 // 押弦したときに横の振動へ入る励振のローパス [Hz]（0 = なし）。遅い成分が高域ほど弱い巻弦だけ。
-constexpr float kFrettedHorizontalLpHz[6] = { 400.0f, 400.0f, 400.0f, 0.0f, 0.0f, 0.0f };
+// 押弦したときの横の振動（遅い成分）に足す中域の減衰の速さ [1/T60 に足す値, 1/秒] と、それが効き始める周波数 [Hz]。
+// 巻弦は、横と縦を別々に鳴らして測ると、横が実機の遅い成分より 4〜8dB 強く、400Hz〜1.6kHz で減り方が遅かった
+// （400〜800Hz: 毎秒 6dB / 実機 12dB）。ネック・ブリッジどちらの録音でも、0.5〜2kHz が 2〜3 秒で実機より 8〜12dB 大きく残っていた。
+// ローパスを 400 → 200Hz、中域の減衰を 0.04 → 0.12（400Hz から）にして、強さは実機どおり
+// （横−縦: 400〜800Hz −14.5dB / 実機 −13、800〜1600Hz −19 / −21、1.6〜3.2kHz −26 / −26）、残り方の差は 2〜5dB になった。
+// プレーン弦は強めると逆に速く消えすぎたので、以前の値のまま。
+constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 200.0f, 0.0f, 0.0f, 0.0f };
+constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.12f, 0.04f, 0.04f, 0.04f };
+constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f, 700.0f, 700.0f };
 
 GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
 {
@@ -65,6 +73,8 @@ GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
         loss.highDbPerPass = kFrettedHighDb[stringIndex];
         loss.verticalMidRate = kFrettedVerticalMidRate[stringIndex];
         loss.horizontalLpHz = kFrettedHorizontalLpHz[stringIndex];
+        loss.horizontalMidRate = kFrettedHorizontalMidRate[stringIndex];
+        loss.horizontalMidCornerHz = kFrettedHorizontalCornerHz[stringIndex];
     }
     return loss;
 }
