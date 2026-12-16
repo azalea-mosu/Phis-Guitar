@@ -72,7 +72,11 @@ constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f
 // 山を足すと、押弦の最初 20ms のピークの差は ±1.5dB ほどになった。
 // 開放弦は、もともとモデルの方がピークが 1〜2dB 大きく（実機の録音でも山は目立たなかった）、入れていない。
 // 押さえた弦は振動する部分が短く硬いので、ピックの縁で弾けやすいと考えられる。
-constexpr float kReleaseSnap = 2.0f;
+// 弦ごとの値（6 弦 → 1 弦）。最初は全部 2 だったが、弾いた瞬間 (0〜5ms) を帯域ごとに比べ直すと:
+//   巻弦: 2〜8kHz が実機より +3〜6dB 多かった → 半分の 1
+//   プレーン弦: ピークが実機より 1.5〜4dB 低く、8〜12kHz も足りなかった → 倍の 4
+// （山の幅を変えても合わなかった: 広げると 2kHz より上が減り、狭めると 4〜12kHz が出すぎた）
+constexpr float kReleaseSnap[6] = { 1.0f, 1.0f, 1.0f, 4.0f, 4.0f, 4.0f };
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
@@ -504,7 +508,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     // （押さえた弦は短いぶん横に硬く、ピックが早く外れる、と考えたが、硬さの違いだけでは説明しきれない。
     //   弾き方の違いも混ざっているかもしれない）
     p.pushSec *= std::pow(2.0f, -static_cast<float>(fret) / 12.0f);
-    p.releaseSnap = fret > 0 ? kReleaseSnap : 0.0f;
+    p.releaseSnap = fret > 0 ? kReleaseSnap[si] : 0.0f;
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));

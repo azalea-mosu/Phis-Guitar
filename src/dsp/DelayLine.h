@@ -43,38 +43,45 @@ public:
 
     float readInt(std::size_t delay) const { return buffer_[(writePos_ - delay) & mask_]; }
 
-    // 小数遅延を 5 次ラグランジュ補間で読む（delay >= 3）。
-    // 周りの 6 点を通る 5 次式で補間する。弦ループの中で使い、遅延を毎サンプル動かせる
+    // 小数遅延を 9 次ラグランジュ補間で読む（delay >= 5）。
+    // 周りの 10 点を通る 9 次式で補間する。弦ループの中で使い、遅延を毎サンプル動かせる
     // （ベンド、ビブラート、張力変化）。オールパス補間と違って内部状態を持たないので、
     // 遅延をいつ・どれだけ動かしてもノイズが出ない。
-    // 代わりに高域がわずかに減衰する: 48kHz・8kHz で 1 周あたり最大 0.05dB。
-    float readLagrange5(float delay) const
+    // 代わりに高域がわずかに減衰する（補間点が 2 点のちょうど真ん中のとき最大）。
+    //   1 周あたり     8kHz    10kHz   12kHz      （44.1kHz のとき）
+    //   5 次          0.08    0.26    0.7 dB
+    //   9 次          0.01    0.04    0.18 dB
+    // 以前は 5 次だったが、高い音（周回が多い）のプレーン弦では 1 秒に 300〜700 回かかるので、
+    // 弾いた直後の 8kHz より上が実機より速く消え、波形の鋭い山が丸くなっていた。
+    float readLagrange9(float delay) const
     {
-        // 補間点が 6 点の真ん中の区間に来るように、遅延 whole-2 〜 whole+3 の点を使う
+        constexpr int N = 10; // 点の数
+        // 補間点が 10 点の真ん中の区間に来るように、遅延 whole-4 〜 whole+5 の点を使う
         const auto whole = static_cast<std::size_t>(delay);
-        const float D = 2.0f + (delay - static_cast<float>(whole)); // 6 点の中での位置 (2〜3)
-        float x[6];
-        for (std::size_t k = 0; k < 6; ++k)
-            x[k] = readInt(whole - 2 + k);
+        const float D = 4.0f + (delay - static_cast<float>(whole)); // 10 点の中での位置 (4〜5)
+        float x[N];
+        for (std::size_t k = 0; k < N; ++k)
+            x[k] = readInt(whole - 4 + k);
 
         // ラグランジュ係数 h_k = Π_{m≠k} (D - m) / (k - m)
         // 分子は「全部の (D - m) の積から (D - k) を抜いたもの」なので、
         // 左からの累積積と右からの累積積を使うと割り算なしで求まる。
-        float t[6];
-        for (int m = 0; m < 6; ++m)
+        float t[N];
+        for (int m = 0; m < N; ++m)
             t[m] = D - static_cast<float>(m);
-        float left[6], right[6];
+        float left[N], right[N];
         left[0] = 1.0f;
-        for (int m = 1; m < 6; ++m)
+        for (int m = 1; m < N; ++m)
             left[m] = left[m - 1] * t[m - 1];
-        right[5] = 1.0f;
-        for (int m = 4; m >= 0; --m)
+        right[N - 1] = 1.0f;
+        for (int m = N - 2; m >= 0; --m)
             right[m] = right[m + 1] * t[m + 1];
-        // 分母 Π_{m≠k} (k - m) は定数: k = 0..5 で -120, 24, -12, 12, -24, 120
-        constexpr float invDen[6] = { -1.0f / 120.0f, 1.0f / 24.0f, -1.0f / 12.0f,
-                                      1.0f / 12.0f, -1.0f / 24.0f, 1.0f / 120.0f };
+        // 分母 Π_{m≠k} (k - m) = (-1)^(9-k) · k! · (9-k)! は定数
+        constexpr float invDen[N] = {
+            -1.0f / 362880.0f, 1.0f / 40320.0f, -1.0f / 10080.0f, 1.0f / 4320.0f, -1.0f / 2880.0f,
+            1.0f / 2880.0f, -1.0f / 4320.0f, 1.0f / 10080.0f, -1.0f / 40320.0f, 1.0f / 362880.0f };
         float y = 0.0f;
-        for (int k = 0; k < 6; ++k)
+        for (int k = 0; k < N; ++k)
             y += left[k] * right[k] * invDen[k] * x[k];
         return y;
     }

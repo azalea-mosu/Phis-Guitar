@@ -116,8 +116,10 @@ constexpr float kReleaseSnapSec = 0.0001f;
 // 短いノイズの力。実機の巻弦はブリッジ側で 2〜8kHz が離した後 5〜30ms にわたって
 // 続くが、モデルは離す瞬間 (0〜5ms) に集中していた。その間を埋める。
 // 高さは押す力の最大値に対する倍率。プレーン弦は表面が滑らかなので入れない。
-constexpr float kWoundScrapeAmp = 0.5f;
-constexpr float kWoundScrapeTau = 0.003f; // 減衰の時定数 [秒]。4τ で打ち切る
+// （下のローパスで弱まる分を見込んで 1.0。ローパスなしの 0.5 とほぼ同じ 2〜8kHz の量）
+constexpr float kWoundScrapeAmp = 1.0f;
+constexpr float kWoundScrapeTau = 0.003f;    // 減衰の時定数 [秒]。4τ で打ち切る
+constexpr float kWoundScrapeLpHz = 4000.0f;  // 擦れのノイズのローパス（2 回かける）
 
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 1500.0f;
@@ -516,7 +518,7 @@ void GuitarString::designSupport()
 
     // 使える遅れ: ベンドで最大 3 半音上げても遅延線が残る範囲（分散フィルタと損失フィルタの分を除く）
     const double period = fs / f0;
-    const double dispersionDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w0);
+    const double dispersionDelay = dispersionStages_ * FirstOrderAllpass::phaseDelay(dispersionA_, w0);
     const int budget = std::clamp(static_cast<int>(period / kMaxBendUpRatio - dispersionDelay - 10.0), 0,
                                   static_cast<int>(h.supportX.capacity()) - 1);
 
@@ -643,11 +645,11 @@ void GuitarString::updatePitch(bool immediate)
         const double f = (frequency_ + pol.detuneHz) * currentRatio_;
         const double w = 2.0 * kPi * f / fs;
         // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
-        const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
+        const double filterDelay = dispersionStages_ * FirstOrderAllpass::phaseDelay(dispersionA_, w)
                                  + LossFilter::phaseDelay(pol.lossTarget, w)
                                  + 1.0  // 巻弦の高域 FIR（左右対称の 3 タップ = ちょうど 1 サンプル）
                                  + pol.supportOrder; // 支え方フィルタは K サンプルぶんだけ差し引く（残りの位相が音程のずれになる）
-        const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
+        const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 5.0, static_cast<double>(maxLoopDelay_)));
         if (immediate) {
             pol.loopDelay = target;
             pol.loopDelayStep = 0.0f;
@@ -663,12 +665,23 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediat
     frequency_ = frequencyHz;
     inharmonicity_ = inharmonicity;
     const double period = sampleRate_ / frequencyHz;
-    // 分散部に使ってよい遅延: ベンドで最大 3 半音上げても、遅延線（最低 3 サンプル）が残る範囲
-    dispersionA_ = static_cast<float>(designDispersion(frequencyHz, inharmonicity, sampleRate_, kDispersionStages,
-                                                       period / kMaxBendUpRatio - 7.0)); // 残りの 7 = 遅延線の最低 3 + 補間の余裕 + 高域 FIR の 1
-    for (auto& pol : pol_)
+    // 分散部に使ってよい遅延: ベンドで最大 3 半音上げても、遅延線（最低 5 サンプル）が残る範囲
+    // 残りの 9 = 遅延線の最低 5（9 次補間）+ 補間の余裕 + 高域 FIR の 1
+    const double maxDispersionDelay = period / kMaxBendUpRatio - 9.0;
+    // オールパス 1 段は必ず 1 サンプル以上遅れるので、段数そのものも周期に収まる数に減らす。
+    // 1.5 で割るのは、1 段あたり 0.5 サンプルぶん、分散を作る（a を負にする）余地を残すため。
+    // 6 弦〜1 弦の 12F (659Hz) までは 32 段のまま、22F の 1 弦 (1175Hz) で 15 段ほど。
+    const int stages = std::clamp(static_cast<int>(maxDispersionDelay / 1.5), 0, kDispersionStages);
+    dispersionA_ = static_cast<float>(designDispersion(frequencyHz, inharmonicity, sampleRate_, stages, maxDispersionDelay));
+    for (auto& pol : pol_) {
+        // 新しく使い始める段は、前に使っていたときの値が残っていると雑音になるので 0 にする
+        for (int i = pol.dispersionStages; i < stages; ++i)
+            pol.dispersion[static_cast<std::size_t>(i)].reset();
+        pol.dispersionStages = stages;
         for (auto& ap : pol.dispersion)
             ap.a = dispersionA_;
+    }
+    dispersionStages_ = stages;
     designSupport(); // 縦と横の音程（detuneHz）も決まるので、損失の設計より先に
     for (auto& pol : pol_)
         configureLoss(pol, immediateLoss);
@@ -702,8 +715,17 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     // 擦れ（kWoundScrapeAmp の説明）。離す山がある（＝押弦の）巻弦だけ
     const bool scrape = p.releaseSnap > 0.0f && decay_.woundHighLoss > 0.0f;
     const std::size_t scrapeLen = scrape ? std::min(static_cast<std::size_t>(4.0f * kWoundScrapeTau * fs), scrape_.size()) : 0;
-    for (std::size_t k = 0; k < scrapeLen; ++k)
-        scrape_[k] = kWoundScrapeAmp * std::exp(-static_cast<float>(k) / (kWoundScrapeTau * fs)) * nextNoise(rng_);
+    {
+        // 白色ノイズのままだと 8〜12kHz が出すぎた（弾いた瞬間のネック PU で実機より +5dB）。
+        // 実機の擦れは 2〜8kHz なので、1 次ローパスを 2 回かけてから使う
+        const float a = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * kWoundScrapeLpHz / fs);
+        float lp1 = 0.0f, lp2 = 0.0f;
+        for (std::size_t k = 0; k < scrapeLen; ++k) {
+            lp1 += a * (nextNoise(rng_) - lp1);
+            lp2 += a * (lp1 - lp2);
+            scrape_[k] = kWoundScrapeAmp * std::exp(-static_cast<float>(k) / (kWoundScrapeTau * fs)) * lp2;
+        }
+    }
     excitationLength_ = std::min(push > 0 ? pre + scrapeLen + M + tail : static_cast<std::size_t>(period + 0.5f), excitation_.size());
     const std::size_t len = excitationLength_;
 
@@ -986,7 +1008,7 @@ void GuitarString::applyFretContacts()
     // （硬いフレットに当たった波が跳ね返るだけ。形がくずれて高い倍音へ移った分は、ふだんの損失で減る）。
     auto& dl = pol_[0].delay;
     const float P = currentPeriod_;
-    const float far0 = pol_[0].loopDelay - 3.0f; // これより先はフィルタの中にあって直せない
+    const float far0 = pol_[0].loopDelay - 5.0f; // これより先は補間（遅延線の読み出し）やフィルタの中にあって直せない
     for (int i = 0; i < numContacts_; ++i) {
         auto& c = contacts_[static_cast<std::size_t>(i)];
         const float d = 1.0f + 0.5f * c.beta * P;

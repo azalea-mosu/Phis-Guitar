@@ -58,7 +58,8 @@ class GuitarString {
 public:
     // 分散用オールパスの段数。段数が多いほど低い倍音のずれを正確に再現できる。
     // 1 段 ≒ 1 サンプル以上の遅延になるので、最高音 (約 1.5kHz) の周期に収まる数にする。
-    // 6kHz までの倍音を合わせるために 32 段にした（16 段では 2.5kHz までが限界だった）。
+    // 6kHz までの倍音を合わせるために最大 32 段にした（16 段では 2.5kHz までが限界だった）。
+    // 高い音では周期に収まらないので、音の高さに応じて減らす（setFret の dispersionStages_）。
     static constexpr int kDispersionStages = 32;
     // 音程を計算し直す間隔 [サンプル]
     static constexpr int kControlInterval = 16;
@@ -138,6 +139,7 @@ private:
         float loopDelay = 100.0f; // 遅延線を読む位置 [サンプル, 小数]
         float loopDelayStep = 0.0f; // 1 サンプルごとの変化量（直線補間）
         std::array<FirstOrderAllpass, kDispersionStages> dispersion;
+        int dispersionStages = kDispersionStages; // そのうち実際に通す段数
         LossFilter loss;
         // 損失フィルタの係数は目標値へ約 2ms かけて近づける。
         // 1 サンプルで切り替えると弦の振幅が段差状に変わり、「プチッ」というクリックになる。
@@ -189,10 +191,10 @@ private:
         void scaleState(float k);
         float process(float input)
         {
-            float x = delay.readLagrange5(loopDelay);
+            float x = delay.readLagrange9(loopDelay);
             loopDelay += loopDelayStep;
-            for (auto& ap : dispersion)
-                x = ap.process(x);
+            for (int i = 0; i < dispersionStages; ++i)
+                x = dispersion[static_cast<std::size_t>(i)].process(x);
             loss.b0 += coefSmooth * (static_cast<float>(lossTarget.b0) - loss.b0);
             loss.b1 += coefSmooth * (static_cast<float>(lossTarget.b1) - loss.b1);
             loss.a += coefSmooth * (static_cast<float>(lossTarget.a) - loss.a);
@@ -241,6 +243,7 @@ private:
     int profile_ = -1; // 支え方の実測の表の番号
     float supportScale_ = 1.0f;     // 弾くたびのばらつき
     float dispersionA_ = 0.0f;
+    int dispersionStages_ = kDispersionStages; // 使う分散オールパスの段数（高い音ほど少ない）
     float maxLoopDelay_ = 1000.0f;
 
     // 音程の動き
