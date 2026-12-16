@@ -141,6 +141,12 @@ private:
         // 削る量は 2h(1 - cos ω) で、周波数の 2 乗くらいで増える（4kHz 以下ではほとんど効かない）。
         float hfH = 0.0f, hfX1 = 0.0f, hfX2 = 0.0f;
 
+        // 開放弦のとき、ネックの共振（デッドスポット）で 220Hz 付近だけ余分に失う分（ピーキングフィルタ、ゲインは 1 よりわずかに小さい）
+        // 設計は GuitarString.cpp の kDeadSpotHz の説明
+        bool useDeadSpot = false;
+        float dsB0 = 1.0f, dsB1 = 0.0f, dsB2 = 0.0f, dsA1 = 0.0f, dsA2 = 0.0f;
+        float dsX1 = 0.0f, dsX2 = 0.0f, dsY1 = 0.0f, dsY2 = 0.0f;
+
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
 
@@ -160,6 +166,11 @@ private:
                 const float y = hfH * (x + hfX2) + (1.0f - 2.0f * hfH) * hfX1;
                 hfX2 = hfX1;
                 hfX1 = x;
+                x = y;
+            }
+            if (useDeadSpot) {
+                const float y = dsB0 * x + dsB1 * dsX1 + dsB2 * dsX2 - dsA1 * dsY1 - dsA2 * dsY2;
+                dsX2 = dsX1; dsX1 = x; dsY2 = dsY1; dsY1 = y;
                 x = y;
             }
             if (useModeShift)

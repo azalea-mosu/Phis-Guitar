@@ -33,6 +33,16 @@ constexpr float kHorizontalT60Scale = 1.3f;
 constexpr double kLowFreqRateScale = 0.6;
 constexpr double kLowFreqKneeHz = 200.0;
 
+// 開放弦のデッドスポット: 220Hz 付近だけ余分に速く消える。
+// 実機の開放弦では、5 弦の 2 倍音（220Hz）がピックアップ 5 つのどの録音でも 6 秒で −35〜−44dB まで落ち（T60 約 9 秒）、
+// 近くの 3 弦の基音（196Hz）15 秒、6 弦の 3 倍音（247Hz）20 秒も、周りの周波数のカーブより短かった。
+// 一方 4 弦の 2 倍音（294Hz）はカーブどおりだった。押弦した 220Hz の音（5 弦 12F、4 弦 7F）には見られないので、
+// 開放弦だけにかける（ナットを通してネックの共振に吸われる、と考える）。
+// 1 次の損失フィルタでは狭い帯域だけを削れないので、ループにピーキングフィルタを足す。
+constexpr double kDeadSpotHz = 220.0;
+constexpr double kDeadSpotQ = 6.0;
+constexpr double kDeadSpotRate = 0.07;
+
 // 押弦の中域の二段階の減衰（configureLoss の説明）
 constexpr double kFrettedMidCornerHz = 700.0;      // これより上で縦の減衰を速くする
 constexpr double kFrettedHorizontalMidRate = 0.04;
@@ -203,6 +213,7 @@ void GuitarString::Polarization::resetState()
     loss.reset();
     modeShift.reset();
     hfX1 = hfX2 = 0.0f;
+    dsX1 = dsX2 = dsY1 = dsY2 = 0.0f;
 }
 
 void GuitarString::Polarization::scaleState(float k)
@@ -219,6 +230,7 @@ void GuitarString::Polarization::scaleState(float k)
     modeShift.x1 *= k;
     modeShift.y1 *= k;
     hfX1 *= k;
+    dsX1 *= k; dsX2 *= k; dsY1 *= k; dsY2 *= k;
     hfX2 *= k;
 }
 
@@ -377,6 +389,23 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
         const double g[3] { perPeriod(1.0 / rateFretted(f)), perPeriod(1.0 / rateFretted(fMid)), perPeriod(1.0 / rateFretted(fw1)) };
         c = LossFilter::design(w, g);
+    }
+    // ---- 開放弦のデッドスポット（GuitarString.h の kDeadSpot の説明）----
+    // 減衰の速さを中心で kDeadSpotRate [1/秒] 増やす = 1 周あたり 60·rate/f [dB] だけ下げるピーキングフィルタ。
+    // ゲインが 1 にとても近いので、位相のずれ（音程への影響）は無視できる。
+    pol.useDeadSpot = !fretted && !fixedCurve;
+    if (pol.useDeadSpot) {
+        const double dB = -60.0 * kDeadSpotRate / f;
+        const double A = std::pow(10.0, dB / 40.0);
+        const double wc = 2.0 * kPi * kDeadSpotHz / fs;
+        const double alpha = std::sin(wc) / (2.0 * kDeadSpotQ);
+        const double cs = std::cos(wc);
+        const double a0 = 1.0 + alpha / A;
+        pol.dsB0 = static_cast<float>((1.0 + alpha * A) / a0);
+        pol.dsB1 = static_cast<float>(-2.0 * cs / a0);
+        pol.dsB2 = static_cast<float>((1.0 - alpha * A) / a0);
+        pol.dsA1 = static_cast<float>(-2.0 * cs / a0);
+        pol.dsA2 = static_cast<float>((1.0 - alpha / A) / a0);
     }
     pol.lossTarget = c;
     if (immediate) { // 新しい音を弾いたとき（フレットが変わったとき）は、すぐに切り替える
