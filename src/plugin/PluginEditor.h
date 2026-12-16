@@ -32,7 +32,7 @@ private:
     static constexpr int kKnobsPerRow = 6;
 
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 17> knobs_;
+    std::array<Knob, 18> knobs_;
     std::array<Knob, 10> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + ハム
 
     // ハムの周波数（50 / 60Hz）

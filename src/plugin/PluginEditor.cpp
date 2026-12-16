@@ -6,9 +6,9 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     , keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
-    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残り 6 個が 3 段目（演奏）
+    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残り 7 個が 3 段目（演奏）
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 17> defs { {
+    const std::array<Def, 18> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
@@ -26,6 +26,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         { "vibratoRate", "Vib Rate" },
         { "bendRange", "Bend Range" },
         { "fretBuzz", "Fret Buzz" },
+        { "sympathetic", "Sympathetic" },
     } };
 
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
@@ -144,10 +145,10 @@ void PhisGuitarEditor::resized()
     humFreqLabel_.setBounds(humCell.removeFromTop(20));
     humFreq_.setBounds(humCell.withSizeKeepingCentre(humCell.getWidth(), 26));
 
-    // 3 段目: 演奏。6 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
+    // 3 段目: 演奏。7 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
     auto bottom = area;
-    // 6 つのつまみ + 右端のオプション欄 = 7 列
-    const int w3 = bottom.getWidth() / 7;
+    // 7 つのつまみ + 右端のオプション欄 = 8 列
+    const int w3 = bottom.getWidth() / 8;
     for (std::size_t i = 2 * kKnobsPerRow - 1; i < knobs_.size(); ++i)
         placeKnob(knobs_[i], bottom.removeFromLeft(w3));
     auto optionCell = bottom.reduced(6);

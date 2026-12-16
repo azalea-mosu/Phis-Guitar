@@ -125,6 +125,7 @@ void testLegato()
 {
     std::printf("legato\n");
     phis::GuitarParams p;
+    p.sympathetic = 0.0f; // 弦の割り当てを数えるので、共鳴（弾いていない弦が鳴り出す）は切る
     auto g = makeGuitar(p);
     g.noteOn(45, 0.8f); // A2: 6 弦 5 フレット or 5 弦開放 → 5 弦開放
     const int s = g.stringOfLastNote();

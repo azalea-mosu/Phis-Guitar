@@ -91,6 +91,7 @@ private:
     std::atomic<float>* legatoParam_ = nullptr;
     std::atomic<float>* stringModeParam_ = nullptr;
     std::atomic<float>* fretBuzzParam_ = nullptr;
+    std::atomic<float>* sympatheticParam_ = nullptr;
     std::atomic<float>* humParam_ = nullptr;
     std::atomic<float>* humFreqParam_ = nullptr;
     std::atomic<float>* pickupLevelParam_[3] {};  // ブリッジ, ミドル, ネック

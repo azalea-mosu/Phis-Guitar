@@ -58,6 +58,11 @@ struct GuitarParams {
     // ハム: 電源（蛍光灯・アンプ・PC など）の磁界をコイルが拾う音。0 で無し、0.5 で実機の録音と同じくらい。
     float humLevel = 0.0f;           // 0..1
     int humFreqHz = 50;              // 電源周波数: 東日本 50Hz / 西日本 60Hz
+
+    // ---- 共鳴 ----
+    // ブリッジを通した弦どうしのつながりの強さ（弾いていない開放弦が共鳴して鳴る）。
+    // 1 = ブリッジの実効質量 2kg 相当、0 = つながりなし（弾いた弦だけが鳴る）。
+    float sympathetic = 1.0f;        // 0..2
 };
 
 // 弦 1 本の物理的な仕様。非調和性係数 B と張力変化の計算に使う。
@@ -129,6 +134,7 @@ private:
     void setFretGeometry(int stringIndex, int fret);
     void playLegato(int stringIndex, int midiNote, float strength);
     void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
+    void wakeOpenString(int stringIndex); // 止まっている弦を、共鳴できる開放弦として動かし始める
     std::uint32_t nextSeed(int stringIndex);
 
     // ストラト標準: スケール 25.5インチ (648mm)、ゲージ .010-.046、レギュラーチューニング。
@@ -173,6 +179,14 @@ private:
     float impactHpCoef_ = 0.07f;
     float impactLpCoef_ = 0.4f;
     double sampleRate_ = 48000.0;
+
+    // ブリッジを通した弦どうしのつながり（render の説明）
+    std::array<float, kNumStrings> bridgeImpedance_ {}; // 弦のインピーダンス（6 弦 = 1）
+    std::array<float, kNumStrings> bridgeForce_ {};     // 各弦がブリッジを押す力（v_b の分を除く）
+    float bridgeImpedanceSum_ = 0.0f;
+    float bridgeVelocity_ = 0.0f; // ブリッジの速度
+    float bridgeInvMass_ = 0.0f;  // 1 / ブリッジの質量（0 = つながりなし）
+    float bridgeDamping_ = 0.0f;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;

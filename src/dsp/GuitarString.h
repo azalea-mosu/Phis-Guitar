@@ -102,6 +102,14 @@ public:
 
     float process(); // 1 サンプル進めて出力を返す（ブリッジ側から見た弦の波）
 
+    // ---- ブリッジを通した弦どうしのつながり（Guitar が使う）----
+    // 縦の振動がブリッジに来た波（直前の process の値）。ブリッジを押す力はこれ × 弦のインピーダンス
+    float bridgeWave() const { return lastVertical_; }
+    // ブリッジが動いた分、弦に送り出される波。次の process で縦のループに足す
+    void addBridgeInput(float u) { bridgeIn_ += u; }
+    // 止まっている弦を、何も弾かずに「自由に振動できる開放弦」として動かし始める（共鳴用）
+    void wakeFree(float frequencyHz, float inharmonicity);
+
     // 弦の波とは別に、ピックアップの位置で弦が動く速度（ミュートの「トン」）。process() の後に読む
     float directVelocity() const { return thump_; }
 
@@ -270,6 +278,9 @@ private:
 
     float envelope_ = 0.0f;
     float envelopeDecay_ = 0.999f;
+    float lastVertical_ = 0.0f; // 縦のループの直前の出力（ブリッジに来た波）
+    float bridgeIn_ = 0.0f;     // 次のサンプルで足すブリッジからの波
+    float bridgeEnv_ = 0.0f;    // ブリッジからの波の大きさ（これがあるうちは止めない）
     std::uint32_t rng_ = 1;
 };
 

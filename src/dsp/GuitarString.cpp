@@ -50,6 +50,8 @@ constexpr int kMaxSupportFitTaps = 40;
 constexpr float kSupportPluckJitter = 0.2f;     // 弾くたびの大きさのばらつき（±）
 constexpr double kSupportFitMaxHz = 3000.0;     // 合わせる倍音の上限
 constexpr float kHorizontalT60Scale = 1.3f;
+// ブリッジからの波がこれより小さくなったら、ほかの弦に揺すられていても止める（計算を省く）
+constexpr float kBridgeQuiet = 1e-6f;
 
 // 低音弦の基音の減衰を遅くする（減衰の速さ 1/T60 に掛ける倍率。82Hz でこの値、kLowFreqKneeHz で 1）。
 // 1/T60 ∝ f^0.7 のカーブだけだと、実機の 6・5 弦の基音が短すぎた
@@ -297,7 +299,30 @@ void GuitarString::reset()
         pol.touchM = 0;
     envelope_ = 0.0f;
     meanSquare_ = 0.0f;
+    lastVertical_ = 0.0f;
+    bridgeIn_ = 0.0f;
+    bridgeEnv_ = 0.0f;
     active_ = false;
+}
+
+void GuitarString::wakeFree(float frequencyHz, float inharmonicity)
+{
+    if (active_)
+        return;
+    // reset() 済みなので、遅延線やフィルタの中身は 0。音程と損失だけ開放弦に合わせる
+    released_ = false;
+    touchActive_ = false;
+    for (auto& pol : pol_)
+        pol.touchM = 0;
+    supportScale_ = 1.0f;
+    pol_[0].t60Scale = 1.0f;
+    pol_[1].t60Scale = kHorizontalT60Scale;
+    setFret(frequencyHz, inharmonicity);
+    updatePitch(true);
+    controlCounter_ = kControlInterval;
+    active_ = true;
+    envelope_ = 0.0f;
+    bridgeEnv_ = std::abs(bridgeIn_);
 }
 
 void GuitarString::configureLoss(Polarization& pol, bool immediate)
@@ -942,8 +967,10 @@ void GuitarString::setTensionModulation(float coefficient)
 
 float GuitarString::process()
 {
-    if (!active_)
+    if (!active_) {
+        bridgeIn_ = 0.0f;
         return 0.0f;
+    }
 
     if (--controlCounter_ <= 0) {
         updatePitch(false);
@@ -960,7 +987,13 @@ float GuitarString::process()
         tick = muteTick_[muteTickPos_++];
     thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
 
-    const float v = pol_[0].process(input * polGain_[0] + tick);
+    // ブリッジから来た波（ほかの弦の振動でブリッジが動いた分）。ブリッジは主に表板に垂直に動くので縦に入れる
+    const float bridge = bridgeIn_;
+    bridgeIn_ = 0.0f;
+    bridgeEnv_ = std::max(std::abs(bridge), bridgeEnv_ * envelopeDecay_);
+
+    const float v = pol_[0].process(input * polGain_[0] + tick + bridge);
+    lastVertical_ = v;
     if (numContacts_ > 0)
         applyFretContacts();
     // 横に入る励振は、押弦のときローパスに通す（上の configureLoss の「遅い成分」の説明）
@@ -981,7 +1014,8 @@ float GuitarString::process()
     meanSquare_ += meanSquareCoeff_ * (v * v + h * h - meanSquare_);
 
     envelope_ = std::max(std::abs(out), envelope_ * envelopeDecay_);
-    if (excitationPos_ >= excitationLength_ && muteThumpPos_ >= muteThumpLength_ && envelope_ < 1e-5f)
+    if (excitationPos_ >= excitationLength_ && muteThumpPos_ >= muteThumpLength_ && envelope_ < 1e-5f
+        && bridgeEnv_ < kBridgeQuiet)
         reset();
 
     return out;

@@ -112,6 +112,22 @@ constexpr float kHumHarmonicPhase[kHumHarmonics] = { 0.0f, 1.3f, 2.9f, 0.7f, 4.1
 constexpr float kHumVolts = 1.0e-3f;
 constexpr double kSteelYoungModulus = 2.0e11; // 鋼のヤング率 [Pa]
 
+// ---- ブリッジを通した弦どうしのつながり（共鳴）----
+// 弾いた弦がブリッジを揺らし、その揺れがほかの弦を動かす。ほかの弦の倍音と周波数が重なると、その倍音が鳴り出す。
+// ブリッジは「質量（とわずかな損失）」として動く。質量は力を受けても位相が 90° 遅れて動くだけでエネルギーを吸わないので、
+// 弦の減衰はほとんど変わらない（減衰はブリッジでの損失も含めて実測に合わせてあるので、ここで損失を足すと二重になる）。
+//
+// 強さの見積もり: 弦のインピーダンス Z = √(張力 × 線密度) は 6 弦で約 0.69 kg/s。
+// ブリッジの実効質量 M を 1kg とすると、6 弦の基音（82Hz）で 1 往復ごとにブリッジから戻ってくる割合は 2Z/(ωM) ≈ 0.27%。
+// 実機の開放弦の録音と比べると、これでは周波数が重なる倍音（6 弦の 4 倍音と 1 弦の基音、330Hz）が
+// 速く消えすぎた（実機 9 秒 / 結合なし 18 秒 / 1kg で 4 秒）。半分（M ≈ 2kg）では行き過ぎない（16 秒）ので、こちらにした。
+// （録音では、ほかの弦が弾いた弦の基音より 25〜55dB 小さく鳴っていたが、弾く前から鳴っていた止め残りや、
+//   ピックが隣の弦に触れた分がほとんどで、強さを合わせるのには使えなかった）
+constexpr double kBridgeCouplingAt82Hz = 0.00135;
+// ブリッジの損失の時定数 [秒]。直流分（ゆっくりしたずれ）が残らないように少しだけ
+constexpr double kBridgeDampingSec = 0.2;
+constexpr float kBridgeWake = 1.0e-5f;
+
 float midiToHz(int note)
 {
     return 440.0f * std::pow(2.0f, (static_cast<float>(note) - 69.0f) / 12.0f);
@@ -174,6 +190,19 @@ void Guitar::prepare(double sampleRate)
     for (auto& f : tensionFactor_)
         f /= lowE;
 
+    // 弦のインピーダンス Z = 張力 / 波の速さ（重く張った弦ほどブリッジを強く押し、ブリッジに動かされにくい）
+    for (int s = 0; s < kNumStrings; ++s) {
+        const auto& spec = specs_[static_cast<std::size_t>(s)];
+        const auto& low = specs_[0];
+        bridgeImpedance_[static_cast<std::size_t>(s)] = static_cast<float>(
+            (spec.tensionN / midiToHz(spec.openNote)) / (low.tensionN / midiToHz(low.openNote)));
+    }
+    bridgeForce_.fill(0.0f);
+    bridgeImpedanceSum_ = 0.0f;
+    for (const float z : bridgeImpedance_)
+        bridgeImpedanceSum_ += z;
+    bridgeVelocity_ = 0.0f;
+
     for (std::size_t i = 0; i < strings_.size(); ++i) {
         strings_[i].prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
         strings_[i].setSupportProfile(static_cast<int>(i)); // 弦ごとの支え方（実測）
@@ -206,6 +235,10 @@ void Guitar::setParams(const GuitarParams& params)
     for (std::size_t s = 0; s < strings_.size(); ++s)
         for (std::size_t k = 0; k < kNumPickups; ++k) // dB → 倍率: 10^(dB/20)
             sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k]) / 20.0f);
+    // 1 サンプルあたりの式  v_b += (1/m)·力  の 1/m。2·(1/m)/ω = 82Hz での割合 になるように決める（ω はサンプルあたり）
+    bridgeInvMass_ = static_cast<float>(kBridgeCouplingAt82Hz * kPi * midiToHz(specs_[0].openNote) / sampleRate_)
+                   * std::clamp(params_.sympathetic, 0.0f, 2.0f);
+    bridgeDamping_ = static_cast<float>(1.0 - std::exp(-1.0 / (kBridgeDampingSec * sampleRate_)));
     auto decay = decayFrom(params_);
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         // 6〜4 弦は巻弦（.046 / .036 / .026）、3〜1 弦はプレーン弦
@@ -518,6 +551,16 @@ void Guitar::allNotesOff()
     }
 }
 
+void Guitar::wakeOpenString(int stringIndex)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    strings_[si].setFrettedLoss(frettedLossFor(stringIndex, 0));
+    strings_[si].wakeFree(midiToHz(specs_[si].openNote), inharmonicityFor(stringIndex, 0));
+    setFretGeometry(stringIndex, 0);
+    for (auto& sensor : sensors_[si])
+        sensor.reset();
+}
+
 int Guitar::activeStringCount() const
 {
     int n = 0;
@@ -581,13 +624,33 @@ void Guitar::render(float* out, int numSamples)
         }
         ++clock_;
 
+        // ---- ブリッジを通した弦どうしのつながり ----
+        // ブリッジの速度 v_b は、すべての弦に同じ波として送り出される（弦の端が v_b で動く）。
+        // 鍵盤を押していない止まった弦も、ブリッジが揺れれば開放弦として鳴り出す。
+        const float vb = bridgeVelocity_;
+        if (bridgeInvMass_ > 0.0f) {
+            for (std::size_t s = 0; s < strings_.size(); ++s) {
+                if (!strings_[s].isActive()) {
+                    if (std::abs(vb) < kBridgeWake || state_[s].numHeld > 0)
+                        continue;
+                    wakeOpenString(static_cast<int>(s));
+                }
+                strings_[s].addBridgeInput(vb);
+            }
+        }
+
         // 各ピックアップの起電力 = 全弦の寄与の合計（磁気的にはほぼ独立に足し合わさる）
         float emf[kNumPickups] { 0.0f, 0.0f, 0.0f };
         for (std::size_t s = 0; s < strings_.size(); ++s) {
             auto& str = strings_[s];
-            if (!str.isActive())
+            if (!str.isActive()) {
+                bridgeForce_[s] = 0.0f;
                 continue;
+            }
             str.process();
+            // ブリッジに来た波 v_in = -(反転して出ていく波 - ブリッジが足した分)。
+            // 弦がブリッジを押す力 = Z·(2·v_in - v_b)（v_b の分は下でまとめて引く）
+            bridgeForce_[s] = -2.0f * bridgeImpedance_[s] * (str.bridgeWave() - (bridgeInvMass_ > 0.0f ? vb : 0.0f));
             const float period = str.currentPeriod();
             // ブリッジから x の点の振動 = 「x まで往復する時間 τ」だけ離れた 2 つの波の差。
             // 単純に y[n] - y[n-τ] とすると、ピックアップごとに τ/2 ずつ時間がずれてしまう。
@@ -657,6 +720,18 @@ void Guitar::render(float* out, int numSamples)
         }
         for (float& e : emf)
             e *= kEmfVoltsPerUnit;
+
+        // ブリッジの運動:  m·dv_b/dt = Σ Z_k (2 v_in,k - v_b) - 損失
+        // （-ΣZ·v_b は、ブリッジが動くと全部の弦に波を送り出して押し返される分）
+        if (bridgeInvMass_ > 0.0f) {
+            float force = 0.0f;
+            for (const float f : bridgeForce_)
+                force += f;
+            force -= bridgeImpedanceSum_ * vb;
+            bridgeVelocity_ = vb + bridgeInvMass_ * force - bridgeDamping_ * vb;
+        } else {
+            bridgeVelocity_ = 0.0f;
+        }
 
         // ハム: 電源の磁界は 3 つのピックアップに同じように届くので、同じ信号を足して回路に通す。
         // （実機のミドルは逆巻き逆磁極ではなかったようで、2・4 番でも打ち消されていなかった）
