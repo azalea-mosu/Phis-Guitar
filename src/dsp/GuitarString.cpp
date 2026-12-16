@@ -376,6 +376,12 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
             const double w = 2.0 * kPi * 2500.0 / fs;
             const double h = (1.0 - std::pow(10.0, -fretted_.highDbPerPass / 20.0)) / (2.0 * (1.0 - std::cos(w)));
             pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
+        } else if (fretted_.horizontalHighDbPerPass > 0.0f) {
+            // プレーン弦の横の振動は、8kHz 付近だけを 1 周ごとに少し削る（Guitar.cpp の kFrettedHorizontalHighDb の説明）。
+            // 同じ 3 タップ FIR なので、削る量は周波数の 2 乗くらいで増え、2kHz では 8kHz の 1/15 ほどしか効かない。
+            const double w8 = 2.0 * kPi * std::min(8000.0, 0.4 * fs) / fs;
+            const double h = (1.0 - std::pow(10.0, -fretted_.horizontalHighDbPerPass / 20.0)) / (2.0 * (1.0 - std::cos(w8)));
+            pol.hfH = static_cast<float>(std::clamp(h, 0.0, 0.2));
         }
     } else if (decay_.woundHighLoss > 0.0f) {
         const double extra = decay_.woundHighLoss * r4k * 3.0; // Damping 標準（4kHz の T60 ≈ 3 秒）で 1 倍

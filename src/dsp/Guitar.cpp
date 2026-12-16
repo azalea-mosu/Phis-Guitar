@@ -64,6 +64,17 @@ constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0
 constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 200.0f, 0.0f, 0.0f, 0.0f };
 constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.12f, 0.04f, 0.04f, 0.04f };
 constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f, 700.0f, 700.0f };
+// 押弦したプレーン弦（3・2・1 弦）の「弾いた瞬間だけ明るく、すぐ落ち着く」音を作る 2 つの値。6 弦 → 1 弦。
+// 実機のプレーン弦の押弦は、弾いた直後 30ms の 1〜8kHz が持続音（0.25〜1 秒）に対してモデルより 4〜8dB 大きく、
+// 逆に 0.25〜1 秒の 4〜8kHz はモデルの方が 2〜6dB 大きかった（実機は明るいアタックがすぐ消える）。
+//   - ピックが押している時間を短くする（×0.35）: 「一気に 0」の角が鋭くなり、アタックが明るく大きくなる
+//   - 横の振動の 8kHz 付近だけを 1 周ごとに 0.1dB 削る: 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
+//     （縦の高域の損失 kFrettedHighDb を増やしても、残る高域は減らなかった）
+// 結果（モデル − 実機、プレーン弦の中央値、ネック / ブリッジ）:
+//   弾いた瞬間の音量 −0.8 → +1.4 / −2.7 → −0.2dB、瞬間の 2〜4kHz −6 → 0 / −5 → −1.5dB、
+//   持続の 4〜8kHz +6 → +6 / +2 → −0.5dB
+constexpr float kFrettedPushScale[6] = { 1.0f, 1.0f, 1.0f, 0.35f, 0.35f, 0.35f };
+constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f };
 
 GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
 {
@@ -75,6 +86,7 @@ GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
         loss.horizontalLpHz = kFrettedHorizontalLpHz[stringIndex];
         loss.horizontalMidRate = kFrettedHorizontalMidRate[stringIndex];
         loss.horizontalMidCornerHz = kFrettedHorizontalCornerHz[stringIndex];
+        loss.horizontalHighDbPerPass = kFrettedHorizontalHighDb[stringIndex];
     }
     return loss;
 }
@@ -480,6 +492,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     // （押さえた弦は短いぶん横に硬く、ピックが早く外れる、と考えたが、硬さの違いだけでは説明しきれない。
     //   弾き方の違いも混ざっているかもしれない）
     p.pushSec *= std::pow(2.0f, -static_cast<float>(fret) / 12.0f);
+    if (fret > 0) // 押弦したプレーン弦はさらに短く（kFrettedPushScale の説明）
+        p.pushSec *= kFrettedPushScale[si];
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
