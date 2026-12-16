@@ -61,8 +61,11 @@ constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0
 // ローパスを 400 → 200Hz、中域の減衰を 0.04 → 0.12（400Hz から）にして、強さは実機どおり
 // （横−縦: 400〜800Hz −14.5dB / 実機 −13、800〜1600Hz −19 / −21、1.6〜3.2kHz −26 / −26）、残り方の差は 2〜5dB になった。
 // プレーン弦は強めると逆に速く消えすぎたので、以前の値のまま。
-constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 200.0f, 0.0f, 0.0f, 0.0f };
-constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.12f, 0.04f, 0.04f, 0.04f };
+// 4 弦だけ、その後に倍音ごとに測り直すと逆に 400Hz〜1.6kHz が実機より速く消えていた
+// （dB/秒 実機 / モデル: 400〜800Hz −9 / −15、800〜1600Hz −15 / −24。「4 倍音が実機の方がよく残る」の主な原因）。
+// 4 弦はローパス 400Hz・中域の減衰 0.06 にして −10 / −16 になった。
+constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 400.0f, 0.0f, 0.0f, 0.0f };
+constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.06f, 0.04f, 0.04f, 0.04f };
 constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f, 700.0f, 700.0f };
 // 押弦したとき、ピックが離れる瞬間の鋭い山の高さ（押す力の最大値に対する倍率。形は GuitarString.cpp）。
 // 実機の押弦の波形を拡大すると、ピックが押している間なだらかに上がったあと、離す瞬間にさらに上へ鋭く跳ね、
