@@ -268,6 +268,37 @@ void testHum()
     }
 }
 
+// 手のひらで和音を止めると 1 弦だけ遅れて止まる。1 弦だけを止めたときはすぐ止まる。
+void testPalmStopChord()
+{
+    std::printf("palm stop of a chord\n");
+    phis::GuitarParams p;
+    p.stringMode = 1;
+    p.muteHand = 1;
+    const int open[6] = { 40, 45, 50, 55, 59, 64 };
+
+    auto chord = makeGuitar(p);
+    for (int s = 0; s < 6; ++s)
+        chord.noteOn(open[s], 0.8f, 6 - s);
+    run(chord, 0.4);
+    for (int s = 5; s >= 0; --s) // 1 弦を先に離しても、和音として扱う
+        chord.noteOff(open[s], 6 - s);
+    std::vector<float> c;
+    run(chord, 1.5, &c);
+
+    auto single = makeGuitar(p);
+    single.noteOn(64, 0.8f, 1);
+    run(single, 0.4);
+    single.noteOff(64, 1);
+    std::vector<float> s1;
+    run(single, 1.5, &s1);
+
+    const double chordLate = rmsDb(c, 0.2, 0.35), singleLate = rmsDb(s1, 0.2, 0.35);
+    std::printf("    0.2-0.35s after stop: chord %.1f dB, 1st string alone %.1f dB\n", chordLate, singleLate);
+    check(chordLate > singleLate + 30.0, "1st string keeps ringing briefly after a palm-stopped chord");
+    check(rmsDb(c, 1.2, 1.5) < -150.0, "chord is silent after about a second");
+}
+
 int main()
 {
     testTensionGlide();
@@ -277,6 +308,7 @@ int main()
     testChannelMode();
     testTouchHarmonics();
     testHum();
+    testPalmStopChord();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

@@ -126,6 +126,7 @@ private:
     float inharmonicityFor(int stringIndex, int fret) const;
     float pickPositionFor(int stringIndex, int fret) const;
     void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
+    void palmMuteString(int stringIndex, int fret, bool lateFirstString); // 右手の手のひらで止める
     void setFretGeometry(int stringIndex, int fret);
     void playLegato(int stringIndex, int midiNote, float strength);
     void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
@@ -175,6 +176,11 @@ private:
     double sampleRate_ = 48000.0;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
+    // 手のひらで和音を止めると、1 弦に届くのが遅れる（palmMuteString の説明）
+    std::uint64_t lastPalmMuteClock_ = 0; // 6〜2 弦を最後に手のひらで止めた時刻
+    bool palmPending_ = false;            // 1 弦を止めるのを少し待っている（ほかの弦も一緒に止めるか見る）
+    std::uint64_t palmPendingUntil_ = 0;
+    int palmPendingFret_ = 0;
     std::uint64_t lastNoteOnClock_ = 0;
     int controlCounter_ = 0;
     std::array<float, 17> channelBend_ {}; // [1..16] 半音

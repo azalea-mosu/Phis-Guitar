@@ -91,6 +91,13 @@ constexpr float kTensionDisplacementPower = 3.0f;
 
 // 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
 constexpr double kChordWindowSec = 0.040;
+// 手のひらで和音を止めたとき、1 弦だけ遅れて止まる（自分のストラトの録音 D）。
+// 止めた瞬間に 6〜2 弦は消え、1 弦（和音の中で −11dB）は軽く触れたまま 0.6 秒ほど鳴ってから止まった。
+constexpr double kPalmChordWindowSec = 0.05; // これより近い時刻に止めた弦は「一緒に止めた」とみなす
+constexpr double kPalmWaitSec = 0.03;        // 1 弦を先に離したとき、ほかの弦が続くかを待つ時間
+constexpr double kPalmLateHoldSec = 0.6;
+constexpr float kPalmLateT60 = 6.0f;         // 軽く触れている間の減衰（低域・高域）
+constexpr float kPalmLateT60High = 1.0f;
 // ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
 constexpr int kLegatoMaxInterval = 5;
 
@@ -220,12 +227,24 @@ void Guitar::muteString(int stringIndex, int fret)
     const double jitterUnit = static_cast<double>(nextSeed(stringIndex) % 1000) / 500.0 - 1.0; // -1..1
 
     if (params_.muteHand == 1) {
-        // 右手の手のひらの側面がブリッジ近く（約 25mm ± 8mm）に触れる。左手は押さえたままなので長さは変わらない。
-        // 触れた点が節になる高い倍音（ブリッジから 25mm なら弦長の約 1/26 → 26 倍音あたり）が残る。
-        const double vibratingMm = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0);
-        touch.touchFromBridge = static_cast<float>((25.0 + 8.0 * jitterUnit) / vibratingMm);
-        touch.damping = 0.9f; // 手のひらは指先より広く、強く吸収する
-        strings_[si].release(1.0f, touch);
+        if (stringIndex != kNumStrings - 1) {
+            palmMuteString(stringIndex, fret, false);
+            lastPalmMuteClock_ = clock_;
+            if (palmPending_) { // 1 弦を待たせていた → 和音をまとめて止めたので、1 弦は遅れる
+                palmPending_ = false;
+                palmMuteString(kNumStrings - 1, palmPendingFret_, true);
+            }
+            return;
+        }
+        // 1 弦: ほかの弦を止めたばかりなら和音、まだなら少しだけ待って決める
+        const auto window = static_cast<std::uint64_t>(kPalmChordWindowSec * sampleRate_);
+        if (lastPalmMuteClock_ > 0 && clock_ - lastPalmMuteClock_ <= window) {
+            palmMuteString(stringIndex, fret, true);
+        } else {
+            palmPending_ = true;
+            palmPendingFret_ = fret;
+            palmPendingUntil_ = clock_ + static_cast<std::uint64_t>(kPalmWaitSec * sampleRate_);
+        }
         return;
     }
 
@@ -241,6 +260,27 @@ void Guitar::muteString(int stringIndex, int fret)
         touch.openFrequency = midiToHz(specs_[si].openNote);
         touch.openInharmonicity = inharmonicityFor(stringIndex, 0);
         setFretGeometry(stringIndex, 0);
+    }
+    strings_[si].release(1.0f, touch);
+}
+
+void Guitar::palmMuteString(int stringIndex, int fret, bool lateFirstString)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    const double jitterUnit = static_cast<double>(nextSeed(stringIndex) % 1000) / 500.0 - 1.0; // -1..1
+    ReleaseTouch touch;
+    // 右手の手のひらの側面がブリッジ近く（約 25mm ± 8mm）に触れる。左手は押さえたままなので長さは変わらない。
+    // 触れた点が節になる高い倍音（ブリッジから 25mm なら弦長の約 1/26 → 26 倍音あたり）が残る。
+    const double vibratingMm = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0);
+    touch.touchFromBridge = static_cast<float>((25.0 + 8.0 * jitterUnit) / vibratingMm);
+    touch.damping = 0.9f; // 手のひらは指先より広く、強く吸収する
+    if (lateFirstString) {
+        // 和音を手のひらで止めると、手は 6 弦側から弦に乗るので、1 弦にはしっかり届かない。
+        // 軽く触れたまま約 0.6 秒鳴り続け（−2dB / 0.1 秒ほどで減る）、それから止まる（録音 D）。
+        touch.damping = 0.0f;
+        touch.holdSec = static_cast<float>(kPalmLateHoldSec * (1.0 + 0.25 * jitterUnit));
+        touch.t60 = kPalmLateT60;
+        touch.t60High = kPalmLateT60High;
     }
     strings_[si].release(1.0f, touch);
 }
@@ -428,6 +468,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     // パームミュート中は手の側面が弦に触れているので、アタックも少し丸くなる
     p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
 
+    if (s == kNumStrings - 1)
+        palmPending_ = false; // 止める前に弾き直した
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, nextSeed(s));
@@ -507,6 +549,7 @@ void Guitar::sustainPedal(bool down)
 
 void Guitar::allNotesOff()
 {
+    palmPending_ = false;
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         strings_[s].release();
         state_[s].numHeld = 0;
@@ -576,6 +619,10 @@ void Guitar::render(float* out, int numSamples)
             controlCounter_ = GuitarString::kControlInterval;
         }
         ++clock_;
+        if (palmPending_ && clock_ >= palmPendingUntil_) { // 1 弦だけ止めた → すぐ止める
+            palmPending_ = false;
+            palmMuteString(kNumStrings - 1, palmPendingFret_, false);
+        }
 
         // 各ピックアップの起電力 = 全弦の寄与の合計（磁気的にはほぼ独立に足し合わさる）
         float emf[kNumPickups] { 0.0f, 0.0f, 0.0f };
