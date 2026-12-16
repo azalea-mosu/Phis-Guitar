@@ -97,6 +97,8 @@ public:
     void setFretContacts(const float* beta, const float* gap, int count);
     void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
     void setPitchOffsetCents(float cents) { pitchOffsetCents_ = cents; } // ベンド + ビブラート
+    // 支え方フィルタで使う実測の表（0 = 6 弦 … 5 = 1 弦。範囲外なら全体の傾向だけ）
+    void setSupportProfile(int stringIndex) { profile_ = stringIndex; }
 
     float process(); // 1 サンプル進めて出力を返す（ブリッジ側から見た弦の波）
 
@@ -132,9 +134,29 @@ private:
         std::size_t touchM = 0;
         float touchG = 0.0f;
 
-        // 倍音ごとに違うずれ（横だけで使う）。符号を反転した 1 次オールパス。
-        FirstOrderAllpass modeShift;
-        bool useModeShift = false;
+        // 弦の支え方フィルタ（横だけで使う）。倍音ごとに音程を少しずつずらすオールパス
+        //   H(z) = (z^-K + Σ c_j z^-(K - k_j)) / (1 + Σ c_j z^-k_j)
+        // 分母を D(z) とすると、分子は z^-K D(1/z) なので |H| = 1（音量は変えない）。
+        // 係数がとても小さいので、位相は「K サンプルの遅れ + 2 Σ c_j sin(k_j ω)」になる。設計は GuitarString.cpp の designSupport
+        static constexpr int kMaxSupportTaps = 48;
+        int supportCount = 0;
+        int supportOrder = 0; // K
+        int supportTap[kMaxSupportTaps] {};
+        float supportCoef[kMaxSupportTaps] {};
+        DelayLine supportX, supportY; // 入力と出力の履歴
+        float processSupport(float x)
+        {
+            const auto K = static_cast<std::size_t>(supportOrder);
+            float y = K > 0 ? supportX.readInt(K) : x;
+            for (int j = 0; j < supportCount; ++j) {
+                const auto k = static_cast<std::size_t>(supportTap[j]);
+                const float xk = (k == K) ? x : supportX.readInt(K - k);
+                y += supportCoef[j] * (xk - supportY.readInt(k));
+            }
+            supportX.write(x);
+            supportY.write(y);
+            return y;
+        }
 
         // 巻弦の高域だけを削る 3 タップの FIR  y = h·x[n] + (1-2h)·x[n-1] + h·x[n-2]。
         // 左右対称なので位相が直線（どの周波数も 1 サンプル遅れ）で、音程の計算が簡単。
@@ -173,8 +195,8 @@ private:
                 dsX2 = dsX1; dsX1 = x; dsY2 = dsY1; dsY1 = y;
                 x = y;
             }
-            if (useModeShift)
-                x = -modeShift.process(x);
+            if (supportCount > 0)
+                x = processSupport(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
                 x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);
             const float out = x + input;
@@ -187,6 +209,7 @@ private:
     void setFret(float frequencyHz, float inharmonicity, bool immediateLoss = true); // 分散と損失を設計し直す
     void configureLoss(Polarization& pol, bool immediate = false);
     void updatePitch(bool immediate); // コントロールレートの音程計算
+    void designSupport(); // 縦と横の音程の差（支え方フィルタと音程のずらし）を設計する
 
     double sampleRate_ = 48000.0;
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
@@ -201,6 +224,8 @@ private:
 
     float frequency_ = 110.0f; // 押さえたフレットの音
     float inharmonicity_ = 0.0f;
+    int profile_ = -1; // 支え方の実測の表の番号
+    float supportScale_ = 1.0f;     // 弾くたびのばらつき
     float dispersionA_ = 0.0f;
     float maxLoopDelay_ = 1000.0f;
 

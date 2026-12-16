@@ -174,8 +174,10 @@ void Guitar::prepare(double sampleRate)
     for (auto& f : tensionFactor_)
         f /= lowE;
 
-    for (auto& s : strings_)
-        s.prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
+    for (std::size_t i = 0; i < strings_.size(); ++i) {
+        strings_[i].prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
+        strings_[i].setSupportProfile(static_cast<int>(i)); // 弦ごとの支え方（実測）
+    }
     for (auto& st : state_)
         st = StringState {};
     channelBend_.fill(0.0f);

@@ -14,15 +14,41 @@ constexpr double kPi = 3.14159265358979323846;
 // ブリッジやナットの支え方が方向によって違うために起きる現象で、
 // 2 つが重なることで、うなりや「二段階の減衰」が生まれる。
 //
-// 自分のストラトの開放弦を測ると、うなりの速さは弦にも倍音の番号にもほとんどよらず 0.15〜0.4Hz だった。
-// 音程の比率でずらすだけ（n 倍音のずれ = n × 差）だと、高い倍音ほどうなりが速くなりすぎる。
-// そこで 2 つを組み合わせる:
-//   1) 音程の比率のずれ（小さめ）           : n 倍音で  n × split
-//   2) 横のループに入れる「低域ほどずらす」フィルタ: n 倍音で  kModeShiftHz / n
-// 合計  n·split + K/n  は n = 1〜12 でほぼ 0.15〜0.35Hz に収まる。
-constexpr float kPolarizationSplitHz = 0.02f;
-constexpr float kPolarizationSplitRatio = 0.00006f;
-constexpr float kModeShiftHz = 0.3f;
+// 自分のストラトの開放弦を、倍音ごとに「減衰する正弦波 2〜3 個」に分けて測ると（matrix pencil 法）:
+//   - 縦と横の周波数差は、周波数とともに増える: 中央値 0.27Hz（150Hz 付近）→ 0.49Hz（1kHz）→ 0.67Hz（1.6kHz）
+//   - 倍音ごとのばらつきが大きい（300〜500Hz で 10%〜90% が 0.18〜0.59Hz）が、同じ倍音なら毎回ほぼ同じ（±0.1Hz）
+//   - そのくせは同じ弦の隣の倍音とは少し似ているが、別の弦の同じ周波数の倍音とは似ていない
+//     → ボディではなく、弦ごとの支え方（サドル・ナットの溝）の性質と考える
+// そこで、横の振動のループに「倍音ごとに音程を少しずらすオールパス」を入れ、
+// 実機で測った「弦ごと・周波数ごとの差」（下の表）に合わせる（designSupport）。
+// 最初は「周波数とともに増えるなめらかなカーブ + 乱数のくせ」で作ったが、ばらつきの量は合っても
+// どの倍音で大きいかが実機と違ったので、測った値そのものを使うことにした。
+struct SupportPoint { float hz; float splitHz; };
+constexpr int kSupportPoints = 12;
+// 開放弦の n 倍音（n = 1〜12）の周波数と、縦横 2 成分の周波数差（5 つのピックアップ位置で測った値の中央値）。
+// 0 = 6 弦 … 5 = 1 弦。周波数が 0 の所は測れなかった倍音（表の終わり）。
+constexpr SupportPoint kSupportProfile[6][kSupportPoints] {
+    { { 82, 0.30f }, { 165, 0.56f }, { 247, 0.25f }, { 330, 0.32f }, { 413, 0.56f }, { 496, 0.69f },
+      { 579, 0.59f }, { 662, 0.57f }, { 745, 1.42f }, { 829, 0.87f }, { 913, 2.28f }, { 997, 1.46f } },
+    { { 110, 0.10f }, { 220, 0.42f }, { 330, 0.27f }, { 440, 0.29f }, { 551, 0.33f }, { 661, 0.33f },
+      { 772, 0.47f }, { 883, 0.49f }, { 994, 0.79f }, { 1105, 0.58f }, { 1217, 0.49f }, { 1329, 0.69f } },
+    { { 147, 0.27f }, { 294, 0.13f }, { 441, 0.31f }, { 588, 0.28f }, { 735, 0.19f }, { 882, 0.36f },
+      { 1030, 0.36f }, { 1178, 0.45f }, { 1326, 0.23f }, { 1474, 1.21f }, { 1623, 3.25f }, { 1772, 4.65f } },
+    { { 196, 0.49f }, { 392, 0.18f }, { 588, 0.61f }, { 785, 0.43f }, { 981, 0.43f }, { 1178, 0.40f },
+      { 1375, 0.35f }, { 1573, 0.60f }, { 1771, 0.34f }, { 1970, 1.64f }, { 0, 0 }, { 0, 0 } },
+    { { 247, 0.19f }, { 494, 0.16f }, { 741, 0.29f }, { 988, 1.72f }, { 1236, 0.43f }, { 1484, 0.69f },
+      { 1732, 0.67f }, { 1981, 1.77f }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } },
+    { { 330, 0.34f }, { 659, 0.69f }, { 989, 0.31f }, { 1319, 0.52f }, { 1649, 0.29f }, { 1980, 0.50f },
+      { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } },
+};
+// 1.5Hz を超える値は、2 番目の成分がとても弱いときの測り損ないの可能性があるので、ここで頭打ちにする
+constexpr double kSupportMaxSplitHz = 1.5;
+// 表より高い周波数（と表のない弦）では、測った全体の傾向 √(床² + (k·√(f/1kHz))²) を使う
+constexpr double kSupportFloorHz = 0.27;
+constexpr double kSupportHzAt1k = 0.45;
+constexpr int kMaxSupportFitTaps = 40;
+constexpr float kSupportPluckJitter = 0.2f;     // 弾くたびの大きさのばらつき（±）
+constexpr double kSupportFitMaxHz = 3000.0;     // 合わせる倍音の上限
 constexpr float kHorizontalT60Scale = 1.3f;
 
 // 低音弦の基音の減衰を遅くする（減衰の速さ 1/T60 に掛ける倍率。82Hz でこの値、kLowFreqKneeHz で 1）。
@@ -45,11 +71,11 @@ constexpr double kDeadSpotRate = 0.07;
 
 // 押弦の中域の二段階の減衰（configureLoss の説明）
 constexpr double kFrettedMidCornerHz = 700.0;      // これより上で縦の減衰を速くする
-constexpr double kFrettedHorizontalMidRate = 0.04;
+constexpr double kFrettedHorizontalMidRate = 0.04; // 横の振動に足す中域の減衰の速さ [1/秒]
 // 押弦したときの縦と横の周波数の差の倍率。開放弦の 0.1 倍にする。
 // 開放弦と同じ差だと、基音のうなりの谷が 1〜2 秒で -10dB 以上沈んでから戻ったが、
 // 実機の押弦の基音はほぼまっすぐ減っていた（指が弦をフレットに押し付けると、縦と横で長さの差がなくなるため、と考える）。
-constexpr float kFrettedSplitScale = 0.1f; // 横の振動に足す中域の減衰の速さ [1/秒]
+constexpr float kFrettedSplitScale = 0.1f;
 constexpr double kFrettedMidFitHz = 1200.0;        // 損失フィルタを合わせる中間点の下限
 
 // ミュート（ノートオフ）時の減衰時間
@@ -211,7 +237,8 @@ void GuitarString::Polarization::resetState()
     for (auto& ap : dispersion)
         ap.reset();
     loss.reset();
-    modeShift.reset();
+    supportX.clear();
+    supportY.clear();
     hfX1 = hfX2 = 0.0f;
     dsX1 = dsX2 = dsY1 = dsY2 = 0.0f;
 }
@@ -227,8 +254,8 @@ void GuitarString::Polarization::scaleState(float k)
     }
     loss.x1 *= k;
     loss.y1 *= k;
-    modeShift.x1 *= k;
-    modeShift.y1 *= k;
+    supportX.scale(k);
+    supportY.scale(k);
     hfX1 *= k;
     dsX1 *= k; dsX2 *= k; dsY1 *= k; dsY2 *= k;
     hfX2 *= k;
@@ -241,6 +268,8 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     const auto maxPeriod = static_cast<std::size_t>(sampleRate / lowestFrequencyHz) + 16;
     for (auto& pol : pol_) {
         pol.delay.allocate(maxPeriod);
+        pol.supportX.allocate(maxPeriod);
+        pol.supportY.allocate(maxPeriod);
         pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
     }
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
@@ -415,6 +444,136 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     }
 }
 
+void GuitarString::designSupport()
+{
+    // ---- 縦と横の音程の差を、倍音ごとに決める ----
+    // ループに位相 φ(ω) を足すと、その周波数の振動は Δf = f0·φ/(2π) だけ上がる
+    // （1 周の位相が 2π の整数倍になる周波数が鳴るので）。
+    // 支え方フィルタの位相は K サンプルの遅れ + 2 Σ c_j sin(k_j ω)。K の分は updatePitch で遅延線から差し引くので、
+    // 残りの 2 Σ c_j sin(k_j ω_n) が n 倍音を Δf_n = (f0/π) Σ c_j sin(k_j ω_n) だけずらす。
+    auto& h = pol_[1]; // 横の振動だけに入れる
+    const double fs = sampleRate_;
+    const double f0 = frequency_;
+    const double B = inharmonicity_;
+    const double w0 = 2.0 * kPi * f0 / fs;
+    const bool fretted = fretted_.extraRate > 0.0f;
+    const double scale = (fretted ? kFrettedSplitScale : 1.0) * supportScale_;
+
+    // 使える遅れ: ベンドで最大 3 半音上げても遅延線が残る範囲（分散フィルタと損失フィルタの分を除く）
+    const double period = fs / f0;
+    const double dispersionDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w0);
+    const int budget = std::clamp(static_cast<int>(period / kMaxBendUpRatio - dispersionDelay - 10.0), 0,
+                                  static_cast<int>(h.supportX.capacity()) - 1);
+
+    h.supportCount = pol_[0].supportCount = 0;
+    h.supportOrder = pol_[0].supportOrder = 0;
+    if (budget < 2) {
+        pol_[0].detuneHz = pol_[1].detuneHz = 0.0f;
+        return;
+    }
+
+    // 目標: 周波数 f での差 [Hz]。表の点の間は対数周波数で直線補間、表より下は最初の値、表より上は全体の傾向
+    auto trend = [](double f) {
+        return std::sqrt(kSupportFloorHz * kSupportFloorHz + kSupportHzAt1k * kSupportHzAt1k * f / 1000.0);
+    };
+    auto targetHz = [&](double f) {
+        if (profile_ < 0 || profile_ >= 6)
+            return trend(f);
+        const auto& p = kSupportProfile[profile_];
+        int last = 0;
+        while (last + 1 < kSupportPoints && p[last + 1].hz > 0.0f)
+            ++last;
+        auto at = [&](int i) { return std::min(static_cast<double>(p[i].splitHz), kSupportMaxSplitHz); };
+        if (f <= p[0].hz)
+            return at(0);
+        if (f >= p[last].hz) {
+            // 表の最後の点から全体の傾向へ、1 オクターブかけて移る
+            const double t = std::min(1.0, std::log2(f / p[last].hz));
+            return (1.0 - t) * at(last) + t * trend(f);
+        }
+        int i = 0;
+        while (p[i + 1].hz < f)
+            ++i;
+        const double t = std::log(f / p[i].hz) / std::log(static_cast<double>(p[i + 1].hz) / p[i].hz);
+        return (1.0 - t) * at(i) + t * at(i + 1);
+    };
+
+    // タップは k₁ の倍数 k = m·k₁（m = 1, 2, …）。sin(m·k₁·ω) の並びは 0 < ω < π/k₁ の範囲のフーリエ正弦級数なので、
+    // その範囲（k₁ を fs / (2·3.3kHz) にすると 0〜3.3kHz）の好きな形を作れる。
+    // 細かさは 3.3kHz / タップ数 くらい。遅延線（budget）が長い低音弦ほど細かく合わせられる。
+    // 係数は、いま鳴らす音の倍音での Σ c_m sin(m·k₁·ω_n) = π·Δf_n / f0 を最小二乗で解いて決める。
+    const int k1 = std::max(1, static_cast<int>(std::lround(fs / (2.0 * kSupportFitMaxHz * 1.1))));
+    const int T = std::min(kMaxSupportFitTaps, budget / k1);
+    if (T < 1) {
+        pol_[0].detuneHz = pol_[1].detuneHz = 0.0f;
+        return;
+    }
+    double d[kMaxSupportFitTaps] {};
+    {
+        double ata[kMaxSupportFitTaps][kMaxSupportFitTaps + 1] {}; // 正規方程式（右端の列が右辺）
+        for (int n = 1; n <= 64; ++n) {
+            const double fn = n * f0 * std::sqrt(1.0 + B * n * n);
+            if (fn > std::min(kSupportFitMaxHz, 0.4 * fs) && n > 1)
+                break;
+            const double target = kPi * scale * targetHz(fn) / f0;
+            const double wn = 2.0 * kPi * fn / fs;
+            for (int a = 0; a < T; ++a) {
+                const double sa = std::sin((a + 1) * k1 * wn);
+                for (int b = 0; b < T; ++b)
+                    ata[a][b] += sa * std::sin((b + 1) * k1 * wn);
+                ata[a][T] += sa * target;
+            }
+        }
+        double trace = 0.0;
+        for (int a = 0; a < T; ++a)
+            trace += ata[a][a];
+        for (int a = 0; a < T; ++a)
+            ata[a][a] += 1e-3 * trace / T; // 倍音よりタップが多いとき（高い音）でも解が暴れないように
+        // ガウスの消去法（行列は対称・正定値なので、ピボット選択なしで解ける）
+        for (int a = 0; a < T; ++a) {
+            for (int b = a + 1; b < T; ++b) {
+                const double m = ata[b][a] / ata[a][a];
+                for (int k = a; k <= T; ++k)
+                    ata[b][k] -= m * ata[a][k];
+            }
+        }
+        for (int a = T - 1; a >= 0; --a) {
+            double v = ata[a][T];
+            for (int b = a + 1; b < T; ++b)
+                v -= ata[a][b] * d[b];
+            d[a] = v / ata[a][a];
+        }
+    }
+
+    // タップをまとめる。分母 D(z) が安定（最小位相）であるよう、係数の絶対値の和を 0.5 未満にする
+    double sumAbs = 0.0;
+    for (int a = 0; a < T; ++a)
+        sumAbs += std::abs(d[a]);
+    const double limit = sumAbs > 0.5 ? 0.5 / sumAbs : 1.0;
+    for (int a = 0; a < T; ++a) {
+        h.supportTap[h.supportCount] = (a + 1) * k1;
+        h.supportCoef[h.supportCount] = static_cast<float>(d[a] * limit);
+        ++h.supportCount;
+    }
+    for (int j = 0; j < h.supportCount; ++j)
+        h.supportOrder = std::max(h.supportOrder, h.supportTap[j]);
+
+    // 縦には入れない。縦のループにはフレットへの当たり（applyFretContacts）があり、遅延線の長さが要るため
+    // （縦にも入れると遅延線が短くなり、当たりの位置がフィルタの中に入って働かなくなった）。
+
+    // 基音での横のずれ Δf_1（正確な位相から求める）
+    std::complex<double> num = std::polar(1.0, -h.supportOrder * w0), den = 1.0;
+    for (int j = 0; j < h.supportCount; ++j) {
+        num += static_cast<double>(h.supportCoef[j]) * std::polar(1.0, -(h.supportOrder - h.supportTap[j]) * w0);
+        den += static_cast<double>(h.supportCoef[j]) * std::polar(1.0, -h.supportTap[j] * w0);
+    }
+    const double phase = std::remainder(std::arg(num / den) + h.supportOrder * w0, 2.0 * kPi);
+    const double shift1 = f0 * phase / (2.0 * kPi);
+    // ピックアップに入る重み（縦 cos35° × 1、横 sin35° × 0.5）で平均した基音の音程が目標に来るよう、
+    // 縦と横の両方を 0.26·Δf_1 だけ下げる（n 倍音では n 倍下がる）。横はさらにフィルタの分だけ上にずれる。
+    pol_[0].detuneHz = pol_[1].detuneHz = static_cast<float>(-0.26 * shift1);
+}
+
 void GuitarString::updatePitch(bool immediate)
 {
     // ---- 張力変化（tension modulation）----
@@ -431,7 +590,8 @@ void GuitarString::updatePitch(bool immediate)
         // ループ 1 周 = 周期。フィルタの遅れ（現在の周波数での値）を引いた残りを遅延線で作る
         const double filterDelay = kDispersionStages * FirstOrderAllpass::phaseDelay(dispersionA_, w)
                                  + LossFilter::phaseDelay(pol.lossTarget, w)
-                                 + 1.0; // 巻弦の高域 FIR（左右対称の 3 タップ = ちょうど 1 サンプル）
+                                 + 1.0  // 巻弦の高域 FIR（左右対称の 3 タップ = ちょうど 1 サンプル）
+                                 + pol.supportOrder; // 支え方フィルタは K サンプルぶんだけ差し引く（残りの位相が音程のずれになる）
         const auto target = static_cast<float>(std::clamp(fs / f - filterDelay, 3.0, static_cast<double>(maxLoopDelay_)));
         if (immediate) {
             pol.loopDelay = target;
@@ -451,11 +611,12 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediat
     // 分散部に使ってよい遅延: ベンドで最大 3 半音上げても、遅延線（最低 3 サンプル）が残る範囲
     dispersionA_ = static_cast<float>(designDispersion(frequencyHz, inharmonicity, sampleRate_, kDispersionStages,
                                                        period / kMaxBendUpRatio - 7.0)); // 残りの 7 = 遅延線の最低 3 + 補間の余裕 + 高域 FIR の 1
-    for (auto& pol : pol_) {
+    for (auto& pol : pol_)
         for (auto& ap : pol.dispersion)
             ap.a = dispersionA_;
+    designSupport(); // 縦と横の音程（detuneHz）も決まるので、損失の設計より先に
+    for (auto& pol : pol_)
         configureLoss(pol, immediateLoss);
-    }
     meanSquareCoeff_ = static_cast<float>(1.0 / std::max(period, 1.0)); // 約 1 周期で平均
 }
 
@@ -571,24 +732,11 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     for (auto& pol : pol_)
         pol.touchM = 0;
 
-    // 縦と横の周波数の差（毎回少しばらつく）。2 つの重み付き平均が目標の音程になるよう、
-    // 主に聞こえる縦を少し下、横を上に置く
-    const float split = (kPolarizationSplitHz + kPolarizationSplitRatio * frequencyHz) * (1.0f + 0.3f * nextNoise(rng_));
-    // 横のループに入れる「符号を反転した 1 次オールパス」。係数 a を -1 にごく近くすると、
-    // 位相は基音のずっと下で -π まで回りきり、その残り（≈ 2ωc/ω）が n 倍音を K/n [Hz] だけ上へずらす。
-    // K = fs·(1 + a) / (2π²)  → a = -1 + 2π²K / fs
-    const float shiftHz = kModeShiftHz * (1.0f + 0.3f * nextNoise(rng_));
-    // 基音での縦と横の差は split + K。ピックアップに入る重み（縦 cos35° × 1、横 sin35° × 0.5）で
-    // 平均した音程が目標に来るよう、縦を 26% 下、横を 74% 上に置く（横は K の分をオールパスが担う）。
-    const float splitScale = fretted_.extraRate > 0.0f ? kFrettedSplitScale : 1.0f;
-    const float total = (split + shiftHz) * splitScale;
-    pol_[0].detuneHz = -0.26f * total;
-    pol_[1].detuneHz = 0.74f * total - shiftHz * splitScale;
+    // 縦と横の音程の差の大きさ（弾くたびに少しばらつく）。設計は setFret の中の designSupport
+    supportScale_ = 1.0f + kSupportPluckJitter * nextNoise(rng_);
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
 
-    pol_[1].modeShift.a = static_cast<float>(-1.0 + 2.0 * kPi * kPi * shiftHz * splitScale / sampleRate_);
-    pol_[1].useModeShift = true;
 
     if (active_) {
         // 鳴っている弦を弾き直す: ピックが当たった瞬間に前の振動はほぼ止まる
