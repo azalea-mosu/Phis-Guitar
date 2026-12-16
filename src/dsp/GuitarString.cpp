@@ -337,8 +337,8 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         fixedCurve = true;
     }
     if (released_ && touchActive_) {
-        t60Low = std::min(t60Low, static_cast<double>(touchT60_ > 0.0f ? touchT60_ : kTouchReleaseT60));
-        t60High = std::min(t60High, static_cast<double>(touchT60High_ > 0.0f ? touchT60High_ : kTouchReleaseT60High));
+        t60Low = std::min(t60Low, static_cast<double>(kTouchReleaseT60));
+        t60High = std::min(t60High, static_cast<double>(kTouchReleaseT60High));
         fixedCurve = true;
     } else if (released_) {
         t60Low = std::min(t60Low, static_cast<double>(kReleaseT60));
@@ -625,9 +625,7 @@ void GuitarString::release(float muteNoise, const ReleaseTouch& touch)
         touchActive_ = true;
         touchFromBridge_ = std::clamp(touch.touchFromBridge, 0.02f, 0.98f);
         touchStrength_ = std::clamp(touch.damping, 0.0f, 1.0f);
-        touchRemaining_ = static_cast<int>((touch.holdSec > 0.0f ? touch.holdSec : kTouchSec) * sampleRate_);
-        touchT60_ = touch.t60;
-        touchT60High_ = touch.t60High;
+        touchRemaining_ = static_cast<int>(kTouchSec * sampleRate_);
     }
     if (touch.openFrequency > 0.0f && touch.openFrequency < frequency_) {
         setFret(touch.openFrequency, touch.openInharmonicity, false); // 損失は急に変えない（クリック防止）

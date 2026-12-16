@@ -42,9 +42,6 @@ struct ReleaseTouch {
     float damping = 0.5f;         // 0..1 指が波を吸収する強さ（手のひらは指より強い）
     float openFrequency = 0.0f;   // 指がフレットから離れて鳴る開放弦の周波数。0 = 長さは変わらない
     float openInharmonicity = 0.0f;
-    float holdSec = 0.0f;         // 触れたままでいる時間。0 = 標準（kTouchSec）。その後は完全に止める
-    float t60 = 0.0f;             // 触れている間のループ全体の減衰 T60 [秒]（低域）。0 = 標準（kTouchReleaseT60）
-    float t60High = 0.0f;         // 同じく高域。0 = 標準（kTouchReleaseT60High）
 };
 
 // 弦の減衰特性
@@ -234,8 +231,6 @@ private:
     float touchFromBridge_ = 0.0f;
     float touchStrength_ = 0.0f;  // 0..1 指が波を吸収する強さ
     int touchRemaining_ = 0;      // 指が完全に弦を止めるまでのサンプル数
-    float touchT60_ = 0.0f;       // 触れている間の減衰（0 = 標準）
-    float touchT60High_ = 0.0f;
 
     float envelope_ = 0.0f;
     float envelopeDecay_ = 0.999f;
