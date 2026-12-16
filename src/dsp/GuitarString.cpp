@@ -71,6 +71,15 @@ constexpr float kVelocityRef = 0.8f;
 constexpr float kVelocityGainExponent = 1.0f;
 // ピックのローパスを、ベロシティ 1 あたり何オクターブ動かすか（以前の Brightness との合計とは別に足す）
 constexpr float kVelocityToneOctaves = 6.0f;
+// ピックのローパスだけでは、強く弾いたときの明るさが足りなかった。
+// 標準で遮断周波数が 12kHz を超えていて、強く弾いて上げても 1〜8kHz はほとんど変わらないため。
+// 録音 C（5F、ブリッジ PU）の弾いた直後 50ms では、中→強で 1〜16kHz が 10〜13dB、
+// 中→弱で 1〜2kHz が −6dB、4〜8kHz が −18dB 変わっていた（ノイズではなく倍音として）。
+// そこで励振に 1.5kHz より上を持ち上げる（下げる）シェルフをかけ、量をベロシティで変える。
+// ベロシティ 0.8 では 0dB（以前と同じ音）。1.0 で +12dB、0.55 で −10dB（0.8 から 0.2 あたり −8dB）。
+constexpr float kVelocityShelfHz = 1500.0f;
+constexpr float kVelocityShelfHardDb = 12.0f; // ベロシティ 0.8 → 1.0 で
+constexpr float kVelocityShelfSoftDb = 8.0f;  // ベロシティ 0.8 → 0.6 で
 // ピックの角度を、ベロシティ 1 あたり何ラジアン変えるか。弱く弾くほど横（指板と平行）に寄せ、強く弾くほど縦に寄せる。
 // 縦の振れ幅が大きいほどフレットに当たるので、弱い音はきれいなまま、強い音だけ波形がくずれる（実機の録音 C と同じ傾向）。
 // ベロシティ 0.8 では以前と同じ角度。
@@ -474,6 +483,22 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         lp1 += a * (excitation_[i] - lp1);
         lp2 += a * (lp1 - lp2);
         excitation_[i] = lp2;
+    }
+
+    // ---- 強さによる明るさ: 1.5kHz より上を持ち上げる/下げるシェルフ（kVelocityShelfHz の説明） ----
+    // 1 次ローパスで低い成分 low を取り出し、残り（高い成分）だけを g 倍する:  out = low + g·(x − low)
+    {
+        const float x = (p.velocity - kVelocityRef) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
+        const float db = x > 0.0f ? kVelocityShelfHardDb * x : kVelocityShelfSoftDb * x;
+        if (db != 0.0f) {
+            const float g = std::pow(10.0f, db / 20.0f);
+            const float b = std::exp(-2.0f * static_cast<float>(kPi) * kVelocityShelfHz / fs);
+            float low = 0.0f;
+            for (std::size_t i = 0; i < len; ++i) {
+                low = (1.0f - b) * excitation_[i] + b * low;
+                excitation_[i] = low + g * (excitation_[i] - low);
+            }
+        }
     }
 
     // ---- 音量 ----
