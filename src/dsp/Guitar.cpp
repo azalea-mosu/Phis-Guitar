@@ -319,11 +319,19 @@ float Guitar::pickPositionFor(int stringIndex, int fret) const
     return static_cast<float>(std::min(fraction, 0.5));
 }
 
+// 弦の硬さ（非調和性 B）の、計算値に対する実測の補正。6 弦 → 1 弦。
+// 計算値は弦の太さとヤング率から求めている（巻弦は芯線だけが曲がりにくさに効くとして）。
+// 実機の押弦（5・7・12F、ネック・ブリッジ）の 6kHz までの倍音の周波数から B を求めると、
+// 巻弦は計算値の 0.7〜0.8 倍、3・2 弦は計算値どおり、1 弦は 1.3 倍ほどだった。
+// （分散フィルタを 6kHz まで合わせるようにしてから測った。それまでは 2.5kHz までしか合わせておらず、高い倍音は測れなかった）
+constexpr double kInharmonicityScale[6] = { 0.8, 0.7, 0.75, 1.0, 1.0, 1.3 };
+
 float Guitar::inharmonicityFor(int stringIndex, int fret) const
 {
     // フレットを押さえると振動する長さが L·2^(-fret/12) になり、
     // B は 1/L² に比例するので 2^(fret/6) 倍になる（12 フレットで 4 倍）。
     const double b = openInharmonicity_[static_cast<std::size_t>(stringIndex)]
+                   * kInharmonicityScale[static_cast<std::size_t>(stringIndex)]
                    * std::pow(2.0, fret / 6.0) * params_.stiffness;
     return static_cast<float>(b);
 }

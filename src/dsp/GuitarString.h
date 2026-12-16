@@ -58,7 +58,8 @@ class GuitarString {
 public:
     // 分散用オールパスの段数。段数が多いほど低い倍音のずれを正確に再現できる。
     // 1 段 ≒ 1 サンプル以上の遅延になるので、最高音 (約 1.5kHz) の周期に収まる数にする。
-    static constexpr int kDispersionStages = 16;
+    // 6kHz までの倍音を合わせるために 32 段にした（16 段では 2.5kHz までが限界だった）。
+    static constexpr int kDispersionStages = 32;
     // 音程を計算し直す間隔 [サンプル]
     static constexpr int kControlInterval = 16;
     // 横振動のピックアップ感度（縦 = 1）。縦と横のうなりの深さを決める（実機の開放弦の揺れ ±4dB 程度に合わせた）
@@ -231,6 +232,7 @@ private:
     DelayLine history_; // 出力の履歴（ピックアップが弦の別の場所を見るため）
 
     std::vector<float> excitation_;
+    std::vector<float> scrape_; // 巻弦の擦れノイズ（prepare で確保）
     std::size_t excitationLength_ = 0;
     std::size_t excitationPos_ = 0;
 

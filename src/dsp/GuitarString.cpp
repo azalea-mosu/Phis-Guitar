@@ -112,6 +112,13 @@ constexpr float kTouchReleaseT60High = 0.15f;
 // ピックが離れる瞬間の鋭い山の幅 [秒]（高さは PluckParams::releaseSnap。Guitar.cpp の kReleaseSnap の説明）
 constexpr float kReleaseSnapSec = 0.0001f;
 
+// 巻弦でピックが離れた直後の「擦れ」。巻線の凸凹をピックの縁がこすって出る、
+// 短いノイズの力。実機の巻弦はブリッジ側で 2〜8kHz が離した後 5〜30ms にわたって
+// 続くが、モデルは離す瞬間 (0〜5ms) に集中していた。その間を埋める。
+// 高さは押す力の最大値に対する倍率。プレーン弦は表面が滑らかなので入れない。
+constexpr float kWoundScrapeAmp = 0.5f;
+constexpr float kWoundScrapeTau = 0.003f; // 減衰の時定数 [秒]。4τ で打ち切る
+
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 1500.0f;
 
@@ -166,11 +173,13 @@ double designDispersion(double f0, double B, double fs, int stages, double maxDe
 
     const double fIdeal = f0 / std::sqrt(1.0 + B);
     // 合わせ込む帯域。1 次オールパスの縦続では広い帯域を同時には合わせられないので、
-    // 音程感に効く低〜中域の倍音を優先する（高音は最低でも 4.5 倍音までは含める）。
-    const double fLimit = std::min(0.4 * fs, std::max(2500.0, 4.5 * f0));
+    // 以前は 2.5kHz までだったが、それだと高い倍音の伸びが足りず、弾いた直後の
+    // 「山と山のあいだの細かい振動」が出なかった。段数を 32 に増やして 6kHz まで合わせる。
+    // （高音は最低でも 4.5 倍音までは含める）
+    const double fLimit = std::min(0.4 * fs, std::max(6000.0, 4.5 * f0));
 
     // 合わせ込みに使う倍音を列挙
-    constexpr int kMaxPartials = 40;
+    constexpr int kMaxPartials = 120; // 低音弦 (82Hz) で 6kHz までなら約 73 倍音
     double w[kMaxPartials];
     double desired[kMaxPartials];
     int K = 0;
@@ -285,7 +294,9 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
     contactLeak_ = static_cast<float>(std::exp(-2.0 * kPi * 5.0 / sampleRate)); // 5Hz 以下を逃がす積分
     history_.allocate(maxPeriod + 4);
-    excitation_.assign(maxPeriod + static_cast<std::size_t>(0.01 * sampleRate), 0.0f); // 押す時間（最大 10ms）の分も
+    // 押す時間（最大 10ms）と擦れ（4τ = 12ms）の分も
+    excitation_.assign(maxPeriod + static_cast<std::size_t>((0.01 + 4.0 * kWoundScrapeTau) * sampleRate), 0.0f);
+    scrape_.assign(static_cast<std::size_t>(4.0 * kWoundScrapeTau * sampleRate) + 1, 0.0f);
     // 実時間処理中に確保しないよう、ここで最大の長さを取っておく
     muteTick_.assign(static_cast<std::size_t>(kMuteTickSec * sampleRate) + 1, 0.0f);
     muteThump_.assign(static_cast<std::size_t>(kMuteThumpSec * sampleRate) + 1, 0.0f);
@@ -688,11 +699,19 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
     const std::size_t pre = push; // 押し始めから離すまで
     // ゆっくり押した場合は以前と同じく 1 周期分（その中で平均を引く）
-    excitationLength_ = std::min(push > 0 ? pre + M + tail : static_cast<std::size_t>(period + 0.5f), excitation_.size());
+    // 擦れ（kWoundScrapeAmp の説明）。離す山がある（＝押弦の）巻弦だけ
+    const bool scrape = p.releaseSnap > 0.0f && decay_.woundHighLoss > 0.0f;
+    const std::size_t scrapeLen = scrape ? std::min(static_cast<std::size_t>(4.0f * kWoundScrapeTau * fs), scrape_.size()) : 0;
+    for (std::size_t k = 0; k < scrapeLen; ++k)
+        scrape_[k] = kWoundScrapeAmp * std::exp(-static_cast<float>(k) / (kWoundScrapeTau * fs)) * nextNoise(rng_);
+    excitationLength_ = std::min(push > 0 ? pre + scrapeLen + M + tail : static_cast<std::size_t>(period + 0.5f), excitation_.size());
     const std::size_t len = excitationLength_;
 
     // 力の形: 押し始め 0 → 離す直前 1（加速しながら強くなる）→ 離すと 0
     auto force = [&](std::ptrdiff_t n) -> float {
+        // 離した後は擦れのノイズだけ
+        if (n >= static_cast<std::ptrdiff_t>(pre) && n < static_cast<std::ptrdiff_t>(pre + scrapeLen))
+            return scrape_[static_cast<std::size_t>(n) - pre];
         if (n < 0 || n >= static_cast<std::ptrdiff_t>(pre))
             return 0.0f;
         const float u = static_cast<float>(n + 1) / static_cast<float>(push);
