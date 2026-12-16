@@ -71,6 +71,10 @@ constexpr float kVelocityRef = 0.8f;
 constexpr float kVelocityGainExponent = 1.0f;
 // ピックのローパスを、ベロシティ 1 あたり何オクターブ動かすか（以前の Brightness との合計とは別に足す）
 constexpr float kVelocityToneOctaves = 6.0f;
+// ピックの角度を、ベロシティ 1 あたり何ラジアン変えるか。弱く弾くほど横（指板と平行）に寄せ、強く弾くほど縦に寄せる。
+// 縦の振れ幅が大きいほどフレットに当たるので、弱い音はきれいなまま、強い音だけ波形がくずれる（実機の録音 C と同じ傾向）。
+// ベロシティ 0.8 では以前と同じ角度。
+constexpr float kVelocityAngle = 2.0f;
 
 float nextNoise(std::uint32_t& state)
 {
@@ -538,7 +542,9 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     controlCounter_ = kControlInterval;
 
     // ピックが弦を押す角度で、縦と横への振り分けが決まる（毎回少しばらつく）
-    const float angle = 0.6f + 0.25f * nextNoise(rng_); // 約 35° ± 14°
+    // 約 35° ± 14°（ベロシティ 0.8 のとき）。範囲は 3°〜83° に収める
+    const float angle = std::clamp(0.6f + kVelocityAngle * (kVelocityRef - p.velocity), 0.05f, 1.45f)
+        + 0.25f * nextNoise(rng_);
     polGain_[0] = std::cos(angle);
     polGain_[1] = std::sin(angle);
     horizontalLpCoef_ = fretted_.horizontalLpHz > 0.0f

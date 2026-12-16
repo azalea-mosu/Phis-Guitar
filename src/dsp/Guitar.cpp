@@ -28,13 +28,13 @@ constexpr int kContactFrets = 8;
 // サドル側の高さ（フレットの頭の面から）[mm]。12 フレットでの弦高 約 1.8mm（6 弦）〜 1.5mm（1 弦）の 2 倍。
 constexpr float kSaddleGapMm[6] = { 3.6f, 3.5f, 3.4f, 3.2f, 3.1f, 3.0f };
 constexpr float kNutGapMm = 0.4f; // 開放弦のナット側の高さ（1 フレットの上）
-// 作業中: 弦のループの中での当たりは、まだ既定では使わない。
+// 弦のループの中でのフレットへの当たり（GuitarString::applyFretContacts）。
 // 隙間は実物の 0.4 倍（モデルの変位の単位が実際の mm より小さいため）。
 // このとき 5F・ベロシティ 0.8 の 6 弦で、当たりのない振れ幅は隙間の約 1.2〜2 倍（最初の 0.1 秒）、
 // 1.0 で約 3 倍になり、強く弾いたときだけ波形がくずれる（6 弦 強: 周期ごとの相関 0.79、実機 0.60〜0.81）。
 // 音量は当たりなしと比べてベロシティ 0.8 で 0.5dB、1.0 で 1〜2dB 小さいだけ
 // （以前は当たりの直し方の誤りで、巻弦が 4〜10dB 小さくなっていた）。
-constexpr bool kFretContactEnabled = false;
+constexpr bool kFretContactEnabled = true;
 constexpr float kFretContactGapScale = 0.4f;
 // 当たった瞬間の「カチッ」: ぶつかる速さに比例したノイズを、約 1ms で減衰させながらピックアップの信号に足す。
 // 押し戻しだけだと毎周期同じ形のひずみ（倍音）にしかならないが、衝突音は毎回ばらばらなので
