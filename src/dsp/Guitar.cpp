@@ -312,6 +312,15 @@ void Guitar::muteString(int stringIndex, int fret)
     strings_[si].release(1.0f, touch);
 }
 
+// 弾く位置の弦ごとの補正（上の式に掛ける）。6 弦 → 1 弦。
+// 録音の 5 弦だけ、押弦でも開放でも 500Hz〜2kHz の倍音が弱く、押弦の弾いた直後のピークも 2〜5dB 小さかった。
+// 倍音の減り方（dB/秒）は実機と同じで、弾いた瞬間から足りなかった。巻弦の損失・離す山・押す時間を変えても
+// ほとんど直らず、弾く位置をブリッジに近づけると倍音もピークもそろった
+// （押弦 5F で 118mm → 59mm）。ほかの弦は近づけるとかえってずれた。
+// 5 弦だけ手首の角度が変わる弾き方の癖と考えられる（測り直すときは録音した人の弾き方しだいで変わる）。
+constexpr double kFrettedPickScale[6] = { 1.0, 0.5, 1.0, 1.0, 1.0, 1.0 };
+constexpr double kOpenPickScale[6]    = { 1.0, 0.7, 1.0, 1.0, 1.0, 1.0 }; // 開放は 0.5 だと少し明るすぎた
+
 float Guitar::pickPositionFor(int stringIndex, int fret) const
 {
     // Pick Position つまみ = 1 弦を弾く位置（ブリッジからの距離 / スケール長）。
@@ -319,7 +328,9 @@ float Guitar::pickPositionFor(int stringIndex, int fret) const
     // 振動する長さに対する割合は 2^(fret/12) 倍に大きくなる（12 フレットで 2 倍）。
     // 右手は斜めに構えるので、低音弦ほどブリッジから遠くを弾く。
     const double angle = 1.0 + (kPickAngleRatio - 1.0) * (kNumStrings - 1 - stringIndex) / (kNumStrings - 1.0);
-    const double fraction = params_.pluckPosition * angle * std::pow(2.0, fret / 12.0);
+    const auto si = static_cast<std::size_t>(stringIndex);
+    const double scale = fret > 0 ? kFrettedPickScale[si] : kOpenPickScale[si];
+    const double fraction = params_.pluckPosition * angle * scale * std::pow(2.0, fret / 12.0);
     return static_cast<float>(std::min(fraction, 0.5));
 }
 
