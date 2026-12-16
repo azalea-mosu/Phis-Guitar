@@ -235,6 +235,7 @@ private:
 
     std::vector<float> excitation_;
     std::vector<float> scrape_; // 巻弦の擦れノイズ（prepare で確保）
+    std::vector<float> holdPart_; // 励振のうちピックの保持が作る分（prepare で確保）
     std::size_t excitationLength_ = 0;
     std::size_t excitationPos_ = 0;
 

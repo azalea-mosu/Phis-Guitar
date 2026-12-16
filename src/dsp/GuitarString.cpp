@@ -123,6 +123,19 @@ constexpr float kWoundScrapeLpHz = 4000.0f;  // 擦れのノイズのローパ�
 
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 1500.0f;
+// 押弦した巻弦だけ、上の遮断周波数を何倍にするか。保持（kPickHoldFretted）を入れると
+// 巻弦の弾いた瞬間の 4〜12kHz が実機より出すぎたので下げた（離す山を大きくした分の高域を丸める）
+constexpr float kWoundFrettedPickCutoffScale = 0.4f;
+
+// ---- ピックが弦を押さえたまま止まっていた分（保持） ----
+// 押す力の最大値に対する、押し始める前から弦をすでに押していた力の割合。押弦と開放弦で別。
+// 弦を「押して変位させてから離す」と各倍音は 1/n²（三角形）、「叩く」と 1/n で、
+// それまでの励振は「0 から押し始めてすぐ離す」ので叩く寄りだった。そのため実機より
+// 2・3 倍音が強かった（基音に対して押弦 +6dB / +3dB、開放 +4dB / +8dB）。
+// 実際にはピックが弦に当たってからしばらく押さえたまま、弦は三角形に引っぱられて止まっている。
+// その分を「押し始める前から一定の力」として入れると 2・3 倍音が下がった（押弦 +4 / +3dB、開放 +2 / +5dB）。
+constexpr float kPickHoldFretted = 0.7f;
+constexpr float kPickHoldOpen = 0.5f;
 
 // ---- 弾く強さ（ベロシティ）による違い ----
 // 自分のストラトで同じ音を弱・中・強で弾いた録音（5 フレット、ブリッジ PU）では、
@@ -298,6 +311,7 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
     history_.allocate(maxPeriod + 4);
     // 押す時間（最大 10ms）と擦れ（4τ = 12ms）の分も
     excitation_.assign(maxPeriod + static_cast<std::size_t>((0.01 + 4.0 * kWoundScrapeTau) * sampleRate), 0.0f);
+    holdPart_.assign(excitation_.size(), 0.0f);
     scrape_.assign(static_cast<std::size_t>(4.0 * kWoundScrapeTau * sampleRate) + 1, 0.0f);
     // 実時間処理中に確保しないよう、ここで最大の長さを取っておく
     muteTick_.assign(static_cast<std::size_t>(kMuteTickSec * sampleRate) + 1, 0.0f);
@@ -711,6 +725,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     const auto push = static_cast<std::size_t>(std::max(0.0f, pushSec * fs));
     const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
     const std::size_t pre = push; // 押し始めから離すまで
+    // 押し始める前から押さえていた力（kPickHoldFretted の説明）。離す山がある＝押弦
+    const bool fretted = p.releaseSnap > 0.0f;
+    const float hold = push > 0 ? (fretted ? kPickHoldFretted : kPickHoldOpen) : 0.0f;
     // ゆっくり押した場合は以前と同じく 1 周期分（その中で平均を引く）
     // 擦れ（kWoundScrapeAmp の説明）。離す山がある（＝押弦の）巻弦だけ
     const bool scrape = p.releaseSnap > 0.0f && decay_.woundHighLoss > 0.0f;
@@ -727,6 +744,10 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         }
     }
     excitationLength_ = std::min(push > 0 ? pre + scrapeLen + M + tail : static_cast<std::size_t>(period + 0.5f), excitation_.size());
+    // 保持があるときは、離してから少なくとも 1 周期分を取る。平均を引く範囲が 1 周期より短いと、
+    // 保持の分（離した後 M サンプルだけ続く一定の段差）がほとんど打ち消され、効かなかった
+    if (hold > 0.0f)
+        excitationLength_ = std::min(std::max(excitationLength_, pre + static_cast<std::size_t>(period + 0.5f)), excitation_.size());
     const std::size_t len = excitationLength_;
 
     // 力の形: 押し始め 0 → 離す直前 1（加速しながら強くなる）→ 離すと 0
@@ -734,12 +755,15 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         // 離した後は擦れのノイズだけ
         if (n >= static_cast<std::ptrdiff_t>(pre) && n < static_cast<std::ptrdiff_t>(pre + scrapeLen))
             return scrape_[static_cast<std::size_t>(n) - pre];
-        if (n < 0 || n >= static_cast<std::ptrdiff_t>(pre))
+        if (n < 0)
+            return hold; // 押し始める前から押さえていた
+        if (n >= static_cast<std::ptrdiff_t>(pre))
             return 0.0f;
         const float u = static_cast<float>(n + 1) / static_cast<float>(push);
         // 離す直前の鋭い山（kReleaseSnap の説明）。離す瞬間を中心にした、幅 kReleaseSnapSec のガウス形
         const float d = static_cast<float>(static_cast<std::ptrdiff_t>(pre) - 1 - n) / (kReleaseSnapSec * fs);
-        return u * u + p.releaseSnap * std::exp(-d * d);
+        // 保持の分から最大値 1 まで、加速しながら強くなる
+        return hold + (1.0f - hold) * u * u + p.releaseSnap * std::exp(-d * d);
     };
     for (std::size_t i = 0; i < len; ++i) {
         const auto n = static_cast<std::ptrdiff_t>(i);
@@ -748,6 +772,18 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         if (push == 0) // 三角形で静止していた弦を離す: 離す前の分は無く、離した後の矩形だけ
             excitation_[i] = i < M ? -1.0f : 0.0f;
         excitation_[i] += 0.02f * nextNoise(rng_); // ごくわずかな擦れ
+    }
+    // 保持の分だけを別に取っておく（下の強さのシェルフを通さないため）。
+    // force(n) - force(n-M) のうち保持が作るのは、離した後 M サンプルの -hold の段差。これも平均を引いておく
+    {
+        float holdMean = 0.0f;
+        for (std::size_t i = 0; i < len; ++i) {
+            holdPart_[i] = (i >= pre && i < pre + M) ? -hold : 0.0f;
+            holdMean += holdPart_[i];
+        }
+        holdMean /= static_cast<float>(len);
+        for (std::size_t i = 0; i < len; ++i)
+            holdPart_[i] -= holdMean;
     }
     float mean = 0.0f; // 直流をなくす（実際の弦の速度の平均は 0）
     for (std::size_t i = 0; i < len; ++i)
@@ -764,13 +800,20 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     // 強く弾くほど明るく、弱く弾くほど暗くする（kVelocityToneOctaves の説明）
     const float tone = std::clamp(0.6f * p.brightness + 0.4f * p.velocity, 0.0f, 1.0f);
     const float octaves = tone * 5.0f + kVelocityToneOctaves * (p.velocity - kVelocityRef);
-    const float cutoff = std::min(kPickCutoffBaseHz * std::exp2(octaves), 0.45f * fs);
+    const float cutoffScale = (fretted && decay_.woundHighLoss > 0.0f) ? kWoundFrettedPickCutoffScale : 1.0f;
+    const float cutoff = std::min(kPickCutoffBaseHz * std::exp2(octaves) * cutoffScale, 0.45f * fs);
     const float a = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * cutoff / fs);
     float lp1 = 0.0f, lp2 = 0.0f;
     for (std::size_t i = 0; i < len; ++i) {
         lp1 += a * (excitation_[i] - lp1);
         lp2 += a * (lp1 - lp2);
         excitation_[i] = lp2;
+    }
+    lp1 = lp2 = 0.0f; // 保持の分にも同じローパスをかけて、励振の中の保持の分とそろえる
+    for (std::size_t i = 0; i < len; ++i) {
+        lp1 += a * (holdPart_[i] - lp1);
+        lp2 += a * (lp1 - lp2);
+        holdPart_[i] = lp2;
     }
 
     // ---- 強さによる明るさ: 1.5kHz より上を持ち上げる/下げるシェルフ（kVelocityShelfHz の説明） ----
@@ -783,8 +826,11 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
             const float b = std::exp(-2.0f * static_cast<float>(kPi) * kVelocityShelfHz / fs);
             float low = 0.0f;
             for (std::size_t i = 0; i < len; ++i) {
-                low = (1.0f - b) * excitation_[i] + b * low;
-                excitation_[i] = low + g * (excitation_[i] - low);
+                // 保持の分はシェルフを通さない。通すと、1.5kHz より上を持ち上げたときに
+                // 保持の段差（低域が多い）の角まで持ち上がり、強く弾いたとき 60〜500Hz が +2.5〜3.4dB 増えた（実機は ±2dB）
+                const float xr = excitation_[i] - holdPart_[i];
+                low = (1.0f - b) * xr + b * low;
+                excitation_[i] = holdPart_[i] + low + g * (xr - low);
             }
         }
     }
