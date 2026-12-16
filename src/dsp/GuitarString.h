@@ -34,6 +34,7 @@ struct PluckParams {
     float pluckPosition = 0.13f; // ブリッジからの距離 / 弦長 (0..0.5)
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
     float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
+    float releaseSnap = 0.0f;    // 離す瞬間の鋭い山の高さ（押す力の最大値に対する倍率。Guitar.cpp の kReleaseSnap）
 };
 
 // ノートオフで指が弦に触れたまま浮くときの情報（ハーモニクスが残る）

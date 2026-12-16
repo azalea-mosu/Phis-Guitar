@@ -109,6 +109,9 @@ constexpr float kTouchSec = 0.25f;        // 指が触れている時間。そ�
 constexpr float kTouchReleaseT60 = 0.5f;  // 触れている間のループ全体の減衰（主な減衰は指が担う）
 constexpr float kTouchReleaseT60High = 0.15f;
 
+// ピックが離れる瞬間の鋭い山の幅 [秒]（高さは PluckParams::releaseSnap。Guitar.cpp の kReleaseSnap の説明）
+constexpr float kReleaseSnapSec = 0.0001f;
+
 // ピックの励振ローパスの最低遮断周波数（Brightness 0、ベロシティ 0 のとき）
 constexpr float kPickCutoffBaseHz = 1500.0f;
 
@@ -693,7 +696,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         if (n < 0 || n >= static_cast<std::ptrdiff_t>(pre))
             return 0.0f;
         const float u = static_cast<float>(n + 1) / static_cast<float>(push);
-        return u * u;
+        // 離す直前の鋭い山（kReleaseSnap の説明）。離す瞬間を中心にした、幅 kReleaseSnapSec のガウス形
+        const float d = static_cast<float>(static_cast<std::ptrdiff_t>(pre) - 1 - n) / (kReleaseSnapSec * fs);
+        return u * u + p.releaseSnap * std::exp(-d * d);
     };
     for (std::size_t i = 0; i < len; ++i) {
         const auto n = static_cast<std::ptrdiff_t>(i);
@@ -758,7 +763,12 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         const auto norm = static_cast<float>(std::pow(rect / std::max(std::abs(x1), 1e-9), 0.45));
         // 0.35 / √(β(1-β)) は、以前の「実効値をそろえる」方式での矩形の音量に合わせる係数
         // ベロシティ 0.8 のときの音量は以前（^1.5）と同じにしてある
-        const float velocityGain = std::pow(p.velocity, kVelocityGainExponent) * std::pow(kVelocityRef, 1.5f - kVelocityGainExponent);
+        // 基準（0.8）より強く弾いても、振れ幅（全体の音量）はもう増やさない。増えるのは高域だけ（上のシェルフ）。
+        // 録音 C の 中 → 強 では、60〜500Hz はまったく増えず（+0dB）、1〜8kHz だけが弾いた瞬間に +10〜12dB 増えていた。
+        // 強く弾くと弦を遠くまで引っぱるのではなく、ピックが速く離れて角が鋭くなる（高域が増える）と考えられる。
+        // （以前は全体も増やしていたので、強く弾くと持続音まで大きくなり、弾いた瞬間が相対的に目立たなかった）
+        const float gainVelocity = std::min(p.velocity, kVelocityRef);
+        const float velocityGain = std::pow(gainVelocity, kVelocityGainExponent) * std::pow(kVelocityRef, 1.5f - kVelocityGainExponent);
         const float gain = norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
         for (std::size_t i = 0; i < len; ++i)
             excitation_[i] *= gain;
