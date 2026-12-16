@@ -83,13 +83,14 @@ void testTensionGlide()
     std::printf("    low E vel 0.4: +%.2f cent @0.1s\n", softEarly);
     check(softEarly < 0.4 * early, "soft pluck glides much less");
 
-    // 1 弦は細くて張力が強いので、ほとんど動かない
+    // 1 弦は 6 弦より動きが小さい。ただし「ほとんど動かない」わけではない
+    // （自分のストラトの録音では、5F の 1 弦を強く弾くと直後に中より +7 セントほど上がっていた）
     auto high = makeGuitar(p);
     high.noteOn(64, 1.0f);
     run(high, 0.1);
     const double highEarly = cents(high.stringPitchRatio(high.stringOfLastNote()));
     std::printf("    high E vel 1: +%.2f cent @0.1s\n", highEarly);
-    check(highEarly < 0.3 * early, "high E glides much less than low E");
+    check(highEarly < 0.8 * early, "high E glides less than low E");
 
     p.pitchGlide = 0.0f;
     auto off = makeGuitar(p);

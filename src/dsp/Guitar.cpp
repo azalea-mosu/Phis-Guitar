@@ -80,6 +80,14 @@ constexpr float kMmPerUnitAt48k = 0.0115f;
 
 // 張力変化の強さ: 6 弦開放を最強で弾いた直後に約 +10 セントになるよう合わせた値
 constexpr float kTensionScale = 0.055f;
+// 弦ごとの「モデルの振れ幅の単位」の違い（6 弦を 1 とした、同じ単位あたりの実際の振れ幅）。
+// 励振の大きさは弦ごとの音量に合わせてあり、実際の振れ幅には合わせていない。
+// 5F・ベロシティ 0.8 で弦の中ほどの振れ幅を測ると、モデルでは 6 弦 → 1 弦で 0.31 → 0.12mm と細い弦ほど小さかった。
+// 実際はピックが押し下げる深さは弦によってあまり変わらないので、細い弦の張力変化が小さすぎていた
+// （録音 C の強−中で、弾いた直後 50ms の音程の上がり: 実機 3〜1 弦 +7〜11 セント、モデル +1〜3 セント）。
+// 張力変化は傾きの二乗なので本来は 2 乗だが、2 乗では直後の上がりがまだ半分ほどだったので 3 乗にした。
+constexpr float kDisplacementScale[6] = { 1.0f, 1.29f, 1.63f, 1.63f, 2.07f, 2.58f };
+constexpr float kTensionDisplacementPower = 3.0f;
 
 // 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
 constexpr double kChordWindowSec = 0.040;
@@ -157,7 +165,8 @@ void Guitar::prepare(double sampleRate)
         // よって弦ごとの係数は  E·A / (T·c²)。6 弦で 1 になるよう正規化する。
         const double area = kPi * d * d / 4.0;
         const double c = 2.0 * kScaleLengthM * midiToHz(spec.openNote);
-        tensionFactor_[si] = kSteelYoungModulus * area / (spec.tensionN * c * c);
+        tensionFactor_[si] = kSteelYoungModulus * area / (spec.tensionN * c * c)
+                           * std::pow(static_cast<double>(kDisplacementScale[si]), static_cast<double>(kTensionDisplacementPower));
     }
     const double lowE = tensionFactor_[0];
     for (auto& f : tensionFactor_)
