@@ -59,6 +59,12 @@ constexpr float kBridgeQuiet = 1e-6f;
 // 低い周波数ほどボディやブリッジに逃げるエネルギーが少ない、と考えられる。
 // 損失フィルタは 1 次なので、基音だけを伸ばすと 2・3 倍音も少し伸びる（6 弦の 3 倍音は実機 20 秒 / モデル 37 秒）。
 constexpr double kLowFreqRateScale = 0.6;
+// 開放弦の減衰の速さに、弦ごとにかける倍率 { 基音, 中域（√(基音 × 4kHz)、6 弦で 570Hz・1 弦で 1.1kHz）}。0 = 6 弦。
+// 実機の開放弦（5 ポジション）と、倍音ごとの音量の減り方（1〜7 秒）で比べて決めた。
+// 周波数だけで決まるカーブでは、6 弦の中高域が実機より 1.7 倍速く消え、ほかの弦の低域は 1.2〜1.4 倍長く残っていた。
+constexpr double kOpenRateScale[6][2] = {
+    { 1.90, 0.60 }, { 1.14, 0.90 }, { 1.22, 0.93 }, { 1.05, 1.20 }, { 1.41, 1.15 }, { 1.29, 1.05 },
+};
 constexpr double kLowFreqKneeHz = 200.0;
 
 // 開放弦のデッドスポット: 220Hz 付近だけ余分に速く消える。
@@ -441,7 +447,11 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         // 押弦の中域の肩を合わせるときは、中間点を 1.2kHz 以上にする（低い倍音まで速く消えるのを抑える）
         const double fMid = std::max(std::sqrt(f * fw1), fretted ? kFrettedMidFitHz : 0.0);
         const double w[3] { w0, 2.0 * kPi * fMid / fs, w1 };
-        const double g[3] { perPeriod(1.0 / rateFretted(f)), perPeriod(1.0 / rateFretted(fMid)), perPeriod(1.0 / rateFretted(fw1)) };
+        // 開放弦は、弦ごとの実測の補正をかける（kOpenRateScale の説明）
+        const bool openCorr = !fretted && profile_ >= 0 && profile_ < 6;
+        const double kLow = openCorr ? kOpenRateScale[profile_][0] : 1.0;
+        const double kMid = openCorr ? kOpenRateScale[profile_][1] : 1.0;
+        const double g[3] { perPeriod(1.0 / (kLow * rateFretted(f))), perPeriod(1.0 / (kMid * rateFretted(fMid))), perPeriod(1.0 / rateFretted(fw1)) };
         c = LossFilter::design(w, g);
     }
     // ---- 開放弦のデッドスポット（GuitarString.h の kDeadSpot の説明）----
