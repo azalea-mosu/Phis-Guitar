@@ -761,7 +761,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
             return 0.0f;
         const float u = static_cast<float>(n + 1) / static_cast<float>(push);
         // 離す直前の鋭い山（kReleaseSnap の説明）。離す瞬間を中心にした、幅 kReleaseSnapSec のガウス形
-        const float d = static_cast<float>(static_cast<std::ptrdiff_t>(pre) - 1 - n) / (kReleaseSnapSec * fs);
+        const float d = static_cast<float>(static_cast<std::ptrdiff_t>(pre) - 1 - n) / (kReleaseSnapSec * p.releaseSnapWidth * fs);
         // 保持の分から最大値 1 まで、加速しながら強くなる
         return hold + (1.0f - hold) * u * u + p.releaseSnap * std::exp(-d * d);
     };

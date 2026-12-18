@@ -81,7 +81,14 @@ constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f
 // （山の幅を変えても合わなかった: 広げると 2kHz より上が減り、狭めると 4〜12kHz が出すぎた）
 // ピックの保持（GuitarString.cpp の kPickHoldFretted）を入れると、押す力の変化が小さくなって弾いた瞬間の
 // ピークが下がったので、巻弦 2.5・プレーン弦 4.8 に上げた（巻弦はピックのローパスも下げて高域をそろえた）
-constexpr float kReleaseSnap[6] = { 2.5f, 2.5f, 2.5f, 4.8f, 4.8f, 4.8f };
+// 弦ごとに比べ直すと（弾いた直後 20ms の帯域を、3 フレット × 2 ピックアップの 6 音で）、実機の 1 弦は 2 弦より
+// ネック PU の 2〜4kHz が 11dB、12〜16kHz が 13dB 明るく、6 音とも同じ傾向だった。モデルは 1・2 弦がほぼ同じ明るさで、
+// 1 弦は 2〜16kHz が 3〜20dB 暗く、2 弦は 2〜8kHz が 3〜9dB 明るかった。
+//   1 弦: 山を 2 倍（9.6）、幅を 0.4 倍に（kReleaseSnapWidth）。高さだけ、ピックのローパスだけでは 4kHz より上が増えなかった
+//         （幅 0.1ms のガウス形は、それ自体が 8kHz で −27dB のローパス）
+//   2 弦: 山を 0.3 倍（1.5）。ピックのローパスを下げると、4〜8kHz より先に 12〜16kHz が削れすぎた
+constexpr float kReleaseSnap[6] = { 2.5f, 2.5f, 2.5f, 4.8f, 1.5f, 9.6f };
+constexpr float kReleaseSnapWidth[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f };
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
@@ -528,6 +535,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     //   弾き方の違いも混ざっているかもしれない）
     p.pushSec *= std::pow(2.0f, -static_cast<float>(fret) / 12.0f);
     p.releaseSnap = fret > 0 ? kReleaseSnap[si] : 0.0f;
+    p.releaseSnapWidth = kReleaseSnapWidth[si];
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
