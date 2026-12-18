@@ -323,7 +323,10 @@ void Guitar::muteString(int stringIndex, int fret)
 // ほとんど直らず、弾く位置をブリッジに近づけると倍音もピークもそろった
 // （押弦 5F で 118mm → 59mm）。ほかの弦は近づけるとかえってずれた。
 // 5 弦だけ手首の角度が変わる弾き方の癖と考えられる（測り直すときは録音した人の弾き方しだいで変わる）。
-constexpr double kFrettedPickScale[6] = { 1.0, 0.5, 1.0, 1.0, 1.0, 1.0 };
+// 4 弦の押弦も、弾く位置の櫛形の谷（5F で 5 倍音、7F で 4 倍音）がモデルだけ深く、4〜7 倍音が
+// 弾いた直後から 6〜8dB 足りなかった。0.7 倍にすると谷が 6〜7 倍音より上に動き、差は半分ほどになった。
+// 0.5〜0.6 倍でも倍音はほぼ同じだけ合うが、ネック PU の弾いた瞬間の 2〜4kHz が実機より 5dB ほど明るくなった。
+constexpr double kFrettedPickScale[6] = { 1.0, 0.5, 0.7, 1.0, 1.0, 1.0 };
 constexpr double kOpenPickScale[6]    = { 1.0, 0.7, 1.0, 1.0, 1.0, 1.0 }; // 開放は 0.5 だと少し明るすぎた
 
 float Guitar::pickPositionFor(int stringIndex, int fret) const
