@@ -46,14 +46,19 @@ constexpr float kFretContactGapScale = 0.4f;
 // 巻弦 0.03、プレーン弦 0.015（縦と横のうなりの谷を除いて基音を測り直すと、プレーン弦は小さかった）。6 弦 → 1 弦。
 // 巻弦は最初 0.05 にしたが、低音の基音を伸ばした（GuitarString の kLowFreqRateScale）後に倍音ごとの T60 で測り直すと、
 // 押弦の巻弦の基音が実機 17 秒 / モデル 11 秒と短く、6〜7 秒後の残り方も 10dB ほど速く消えていたので下げた。
-constexpr float kFrettedLossRate[6] = { 0.03f, 0.03f, 0.03f, 0.015f, 0.015f, 0.015f };
+// 3 弦だけ 0.007（下の 3 弦の中域の減衰を強めた分、全体を少し弱めた。28 節の後の減衰の合わせ直し）
+constexpr float kFrettedLossRate[6] = { 0.03f, 0.03f, 0.03f, 0.007f, 0.015f, 0.015f };
 // 押弦したときに高域（2.5kHz）で 1 周ごとに余分に失う量 [dB]。6 弦 → 1 弦。
 // 太めの弦（5・4・3 弦）で大きく、細い 2・1 弦はほぼ 0 だった。6 弦は 5・7F がビビりの音で測れず、12F の値。
 constexpr float kFrettedHighDb[6] = { 0.05f, 0.06f, 0.08f, 0.055f, 0.005f, 0.0f };
 // 押弦したときに縦の振動だけ約 700Hz より上で速く消える量（1/T60 に足す値 [1/秒]）。6 弦 → 1 弦。
 // 実機の押弦（ネック・ブリッジ PU）の「弾いた直後は中域が速く落ち、その後ゆっくり残る」減り方に合わせた。
 // 巻弦ではっきりしていて、プレーン弦は弱かった。
-constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0.15f };
+// 効き始める周波数は kFrettedVerticalCornerHz。5 弦は 350Hz から 0.35、3 弦は 0.1 に（減衰の合わせ直し）:
+//   5 弦の 400〜800Hz は実機 −17dB/秒 / モデル −10 と遅かった。ここは縦の振動が主（横は 200Hz のローパスで小さい）だが、
+//   縦の中域の減衰は 700Hz より上にしか効いていなかった
+constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.35f, 0.6f, 0.1f, 0.15f, 0.15f };
+constexpr float kFrettedVerticalCornerHz[6] = { 700.0f, 350.0f, 700.0f, 700.0f, 700.0f, 700.0f };
 // 押弦したときに横の振動へ入る励振のローパス [Hz]（0 = なし）。遅い成分が高域ほど弱い巻弦だけ。
 // 押弦したときの横の振動（遅い成分）に足す中域の減衰の速さ [1/T60 に足す値, 1/秒] と、それが効き始める周波数 [Hz]。
 // 巻弦は、横と縦を別々に鳴らして測ると、横が実機の遅い成分より 4〜8dB 強く、400Hz〜1.6kHz で減り方が遅かった
@@ -65,8 +70,12 @@ constexpr float kFrettedVerticalMidRate[6] = { 0.6f, 0.6f, 0.6f, 0.15f, 0.15f, 0
 // （dB/秒 実機 / モデル: 400〜800Hz −9 / −15、800〜1600Hz −15 / −24。「4 倍音が実機の方がよく残る」の主な原因）。
 // 4 弦はローパス 400Hz・中域の減衰 0.06 にして −10 / −16 になった。
 constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 400.0f, 0.0f, 0.0f, 0.0f };
-constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.06f, 0.04f, 0.04f, 0.04f };
-constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f, 700.0f, 700.0f };
+// 減衰の合わせ直し（0.3〜1.5 秒の dB/秒、実機 / 変更前 → 変更後）:
+//   3 弦: 0.2・900Hz から（800〜1600Hz −26 / −11 → −20、1.6〜3.2kHz −31 / −21 → −33）
+//   2 弦: 0.055（下の横の高域を弱めた分の 800〜1600Hz をそろえる）
+//   4 弦: 0.03（400〜800Hz −9 / −13 → −12）
+constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.03f, 0.2f, 0.055f, 0.04f };
+constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 900.0f, 700.0f, 700.0f };
 // 押弦したとき、ピックが離れる瞬間の鋭い山の高さ（押す力の最大値に対する倍率。形は GuitarString.cpp）。
 // 実機の押弦の波形を拡大すると、ピックが押している間なだらかに上がったあと、離す瞬間にさらに上へ鋭く跳ね、
 // それから大きく下へ振れていた（弦がピックの縁を滑って外れるとき、ピックの先がしなって弾け、力が一瞬強くなる）。
@@ -87,14 +96,18 @@ constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 700.0f
 //   1 弦: 山を 2 倍（9.6）、幅を 0.4 倍に（kReleaseSnapWidth）。高さだけ、ピックのローパスだけでは 4kHz より上が増えなかった
 //         （幅 0.1ms のガウス形は、それ自体が 8kHz で −27dB のローパス）
 //   2 弦: 山を 0.3 倍（1.5）。ピックのローパスを下げると、4〜8kHz より先に 12〜16kHz が削れすぎた
-constexpr float kReleaseSnap[6] = { 2.5f, 2.5f, 2.5f, 4.8f, 1.5f, 9.6f };
+// 5 弦は 3.0（減衰の合わせ直しで縦の中域を速くした分、弾いた直後のピークが 1〜2dB 下がったので戻した）
+constexpr float kReleaseSnap[6] = { 2.5f, 3.0f, 2.5f, 4.8f, 1.5f, 9.6f };
 constexpr float kReleaseSnapWidth[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f };
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
 // （縦の高域の損失 kFrettedHighDb を増やしても、残る高域は減らなかった）。
 // 弾いた瞬間の明るさは、ピックが離れる瞬間の山（GuitarString.cpp の kReleaseSnap）で作る。
-constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f };
+// 減衰の合わせ直しで、4 弦にも 0.27 を入れた（1.6〜3.2kHz −30 / −19 → −21、3.2〜6.4kHz −36 / −22 → −33。
+// 4 弦は縦の高域の損失を増やしても変わらず、0.3 秒以降の高域は横の振動だった）。
+// 2 弦は 0.05 に（3.2〜6.4kHz −27 / −36 → −29）
+constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.27f, 0.1f, 0.05f, 0.1f };
 
 GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
 {
@@ -103,6 +116,7 @@ GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
         loss.extraRate = kFrettedLossRate[stringIndex];
         loss.highDbPerPass = kFrettedHighDb[stringIndex];
         loss.verticalMidRate = kFrettedVerticalMidRate[stringIndex];
+        loss.verticalMidCornerHz = kFrettedVerticalCornerHz[stringIndex];
         loss.horizontalLpHz = kFrettedHorizontalLpHz[stringIndex];
         loss.horizontalMidRate = kFrettedHorizontalMidRate[stringIndex];
         loss.horizontalMidCornerHz = kFrettedHorizontalCornerHz[stringIndex];
