@@ -112,7 +112,7 @@ void PhisGuitarEditor::timerCallback()
     shownArticulation_ = a;
     // Articulation の並びと同じ順
     static constexpr std::array<const char*, phis::Guitar::kNumArticulations> names {
-        "Normal (C0)", "Dead Note (C#0)", "Slide (D0)"
+        "Normal (C0)", "Dead Note (C#0)", "Slide (D0)", "Harmonic (D#0)", "Pinch Harmonic (E0)"
     };
     articulationLabel_.setText(names[static_cast<std::size_t>(a)], juce::dontSendNotification);
     articulationLabel_.setColour(juce::Label::textColourId, a == 0 ? juce::Colours::lightgrey : juce::Colours::orange);

@@ -7,6 +7,7 @@
 //   5. 弦指定モード: MIDI チャンネルで弦が決まる
 //   7. ブラッシング: キースイッチで切り替わり、音はすぐ消え、ほかの弦も鳴らない
 //   8. スライド: 弾き直さず同じ弦で、半音ずつ動いて目的の音に着く。離すと戻る。2 本まとめても動く
+//   9. ハーモニクス: 狙った倍音だけが残り、指定した高さで鳴る。無い音は人工ハーモニクス。ピッキングは高い倍音が勝つ
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -389,6 +390,58 @@ void testSlide()
           && toneAmp(chord, 0.5, 1.0, hz(52)) > 5.0 * toneAmp(chord, 0.5, 1.0, hz(50)), "two strings slide together");
 }
 
+void testHarmonics()
+{
+    std::printf("harmonics (keyswitch)\n");
+    phis::GuitarParams p;
+    p.controls.selector = 1; // ブリッジ（ネックは 4 倍音の節の真上にあるため）
+    const auto hz = [](int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); };
+    // { 鍵盤, 元になる弦の音, 倍音の番号 }。61 は節に無いので、5 弦 4F + 12 の人工ハーモニクス
+    const int cases[][3] = { { 52, 40, 2 }, { 76, 64, 2 }, { 83, 64, 3 }, { 88, 64, 4 }, { 92, 64, 5 }, { 61, 49, 2 } };
+    for (const auto& c : cases) {
+        auto g = makeGuitar(p);
+        g.noteOn(27, 0.8f); // D#0 = ナチュラル
+        g.noteOn(c[0], 0.8f);
+        std::vector<float> x;
+        run(g, 1.0, &x);
+        const double target = toneAmp(x, 0.2, 0.7, peakNear(x, 0.2, 0.7, hz(c[0])));
+        double others = 0.0;
+        for (int n = 1; n < c[2]; ++n)
+            others = std::max(others, toneAmp(x, 0.2, 0.7, hz(c[1]) * n));
+        std::printf("    note %d: harmonic %d is %.0f dB above the lower ones\n", c[0], c[2], 20.0 * std::log10(target / others));
+        check(target > 5.0 * others, "only the chosen harmonic remains");
+        g.noteOff(c[0]);
+        std::vector<float> tail;
+        run(g, 0.6, &tail);
+        check(rmsDb(tail, 0.4, 0.6) < rmsDb(x, 0.8, 1.0) - 25.0, "stops on note off");
+    }
+    // 出せない低い音は普通に弾く
+    auto low = makeGuitar(p);
+    low.noteOn(27, 0.8f);
+    low.noteOn(43, 0.8f);
+    std::vector<float> x;
+    run(low, 0.5, &x);
+    check(toneAmp(x, 0.2, 0.5, hz(43)) > 1e-3, "too low for a harmonic -> normal pluck");
+
+    // ピッキング: 基音より高い倍音が勝つ（普通に弾くと基音のほうが大きいか同じくらい）
+    for (const int note : { 52, 57, 62 }) {
+        double ratio[2] {};
+        for (const int pinch : { 0, 1 }) {
+            auto g = makeGuitar(p);
+            g.noteOn(pinch ? 28 : 24, 0.9f); // E0 = ピッキングハーモニクス
+            g.noteOn(note, 0.9f);
+            std::vector<float> y;
+            run(g, 0.5, &y);
+            double high = 0.0;
+            for (int n = 3; n <= 6; ++n)
+                high = std::max(high, toneAmp(y, 0.05, 0.25, peakNear(y, 0.05, 0.25, hz(note) * n)));
+            ratio[pinch] = 20.0 * std::log10(high / toneAmp(y, 0.05, 0.25, peakNear(y, 0.05, 0.25, hz(note))));
+        }
+        std::printf("    pinch %d: high harmonic vs fundamental %+.0f dB (normal %+.0f)\n", note, ratio[1], ratio[0]);
+        check(ratio[1] > 6.0 && ratio[1] > ratio[0] + 6.0, "pinch brings out a high harmonic");
+    }
+}
+
 int main()
 {
     testTensionGlide();
@@ -400,6 +453,7 @@ int main()
     testHum();
     testDeadNote();
     testSlide();
+    testHarmonics();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

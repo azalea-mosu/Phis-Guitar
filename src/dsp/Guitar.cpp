@@ -173,6 +173,21 @@ constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
 // （実機の録音では弦によって 0〜−130 セント。その中ほど）
 constexpr float kDeadPitchCents = -50.0f;
 
+// ---- ハーモニクス ----
+// 触れている時間は「波が何往復するか」で決める。1 往復ごとに節以外の倍音が吸われるので、
+// どの弦でも同じ往復数で同じくらい澄んだ音になる（6 弦開放で 8 往復 = 約 0.1 秒）
+constexpr float kHarmonicTouchStrength = 0.9f;
+constexpr float kHarmonicTouchPeriods = 8.0f;
+// ピッキングハーモニクスは親指が一瞬かすめるだけなので、弱く短い。元の音も少し残る
+constexpr float kPinchTouchStrength = 0.8f;
+constexpr float kPinchTouchPeriods = 5.0f;
+// 親指が触れる位置: ブリッジから約 130mm（ミドルとネックの PU の間）。Pick Pos つまみ（標準 0.13）に比例して動く
+constexpr float kPinchTouchMm = 130.0f;
+// ピックは親指よりこれだけブリッジ側で弾く
+constexpr float kPinchPickOffsetMm = 15.0f;
+// 節の近くを弾くと狙った倍音が弱くなるので、奏者はふつう強めに弾く。その分の振れ幅の倍率（約 +4dB）
+constexpr float kPinchLevel = 1.6f;
+
 // ---- スライド ----
 // かかる時間 [秒] = kSlideSecPerRootFret × √(フレット数)、ベロシティ 0.8 のとき。
 // 遠くへ動くときほど手は速く動くので、距離には比例しない（2 フレット 約 80ms、12 フレット 約 190ms）。
@@ -498,7 +513,7 @@ int Guitar::findLegatoString(int midiNote) const
     std::uint64_t latest = 0;
     for (int s = 0; s < kNumStrings; ++s) {
         const auto& st = state_[static_cast<std::size_t>(s)];
-        if (st.numHeld == 0)
+        if (st.numHeld == 0 || st.harmonic)
             continue;
         const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
         const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
@@ -512,6 +527,35 @@ int Guitar::findLegatoString(int midiNote) const
     return best;
 }
 
+Guitar::HarmonicChoice Guitar::chooseHarmonic(int midiNote, int onlyString) const
+{
+    // 開放弦の n 倍音は、開放弦より 12·log2(n) 半音高い: 2 倍音 = +12.0（12F に触れる）、
+    // 3 倍音 = +19.02（7F）、4 倍音 = +24.0（5F）、5 倍音 = +27.86（4F の少し手前）、6 倍音 = +31.02（3F の少し先）
+    // 5 倍音は鍵盤の音より 14 セント低いが、実際のギターでもそう鳴る。
+    HarmonicChoice best;
+    int bestScore = 1 << 30;
+    for (int s = 0; s < kNumStrings; ++s) {
+        if (onlyString >= 0 && s != onlyString)
+            continue;
+        const auto si = static_cast<std::size_t>(s);
+        const int busy = state_[si].numHeld > 0 ? 1000 : 0;
+        const int above = midiNote - specs_[si].openNote;
+        for (int n = 2; n <= 6; ++n) {
+            if (static_cast<int>(std::lround(12.0 * std::log2(n))) == above && busy + n < bestScore) {
+                bestScore = busy + n; // 低い倍音ほど鳴らしやすい
+                best = { s, 0, n };
+            }
+        }
+        // 節が無い音は人工ハーモニクス: 1 オクターブ下を押さえ、その 12 フレット先に右手の指で触れて弾く
+        const int fret = above - 12;
+        if (fret >= 1 && fret <= kNumFrets && busy + 100 + fret < bestScore) {
+            bestScore = busy + 100 + fret;
+            best = { s, fret, 2 };
+        }
+    }
+    return best;
+}
+
 int Guitar::findSlideString(int midiNote) const
 {
     // 押さえている弦のうち、いちばん近くから滑らせられるもの。
@@ -520,7 +564,7 @@ int Guitar::findSlideString(int midiNote) const
     int bestDistance = 1 << 30;
     for (int s = 0; s < kNumStrings; ++s) {
         const auto& st = state_[static_cast<std::size_t>(s)];
-        if (st.numHeld == 0 || static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_)
+        if (st.numHeld == 0 || st.harmonic || static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_)
             continue;
         const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
         const int distance = std::abs(midiNote - st.held[static_cast<std::size_t>(st.numHeld - 1)]);
@@ -633,7 +677,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         // MIDI チャンネルで指定: ch1 = 1 弦（配列の最後）… ch6 = 6 弦（配列の先頭）
         const int candidate = kNumStrings - channel;
         const int fret = midiNote - specs_[static_cast<std::size_t>(candidate)].openNote;
-        if (fret >= 0 && fret <= kNumFrets)
+        // ハーモニクスは最高フレットより上の音も出せるので、弦だけ先に決める
+        if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic))
             s = candidate;
     }
 
@@ -644,7 +689,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         if (s >= 0) { // 弦を指定されているとき
             const auto& st = state_[static_cast<std::size_t>(s)];
             const auto& str = strings_[static_cast<std::size_t>(s)];
-            const bool can = st.numHeld > 0 && st.fret > 0 && midiNote > specs_[static_cast<std::size_t>(s)].openNote
+            const bool can = st.numHeld > 0 && !st.harmonic && st.fret > 0 && midiNote > specs_[static_cast<std::size_t>(s)].openNote
                           && st.held[static_cast<std::size_t>(st.numHeld - 1)] != midiNote && str.isActive() && !str.isDead();
             from = can ? s : -1;
         }
@@ -669,7 +714,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         int legatoString = -1;
         if (s >= 0) {
             const auto& st = state_[static_cast<std::size_t>(s)];
-            const int current = st.numHeld > 0 ? st.held[static_cast<std::size_t>(st.numHeld - 1)] : -1;
+            const int current = st.numHeld > 0 && !st.harmonic ? st.held[static_cast<std::size_t>(st.numHeld - 1)] : -1;
             if (current >= 0 && current != midiNote && std::abs(midiNote - current) <= kLegatoMaxInterval)
                 legatoString = s;
         } else {
@@ -695,12 +740,20 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     }
 
     // ---- 普通にピッキング ----
+    HarmonicChoice harmonic;
+    if (articulation_ == Articulation::harmonic)
+        harmonic = chooseHarmonic(midiNote, s);
+    const bool natural = harmonic.string >= 0; // 出せない低い音（6 弦 12F より下）は普通に弾く
+    if (natural)
+        s = harmonic.string;
     if (s < 0)
         s = chooseString(midiNote);
     if (s < 0)
         return; // ギターの音域外は無視
     const auto si = static_cast<std::size_t>(s);
-    int fret = midiNote - specs_[si].openNote;
+    int fret = natural ? harmonic.fret : midiNote - specs_[si].openNote;
+    if (fret > kNumFrets)
+        return;
     if (fret > 0)
         handFret_ = fret;
     if (dead) {
@@ -715,6 +768,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     handMuting_ = dead;
     stopSlide(s);
     state_[si].fret = fret;
+    state_[si].harmonic = natural;
 
     PluckParams p;
     p.velocity = velocity;
@@ -738,9 +792,32 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].setDead(dead);
+    // ---- ハーモニクス: 触れる位置（ブリッジからの割合）----
+    float touch = 0.0f;
+    if (natural) {
+        // n 倍音の節のうち、ナットに一番近いもの（12F・7F・5F・4F・3F のあたり）
+        touch = 1.0f - 1.0f / static_cast<float>(harmonic.partial);
+        // 高い倍音ほどブリッジ寄りを弾く。n 倍音が一番大きく振れるのは、ブリッジから 1/(2n) の点。
+        // いつもの位置のままだと、5 倍音の節（1/5）の近くを弾いてしまい、ほとんど鳴らなかった
+        p.pluckPosition = std::min(p.pluckPosition, 0.5f / static_cast<float>(harmonic.partial));
+    } else if (articulation_ == Articulation::pinchHarmonic) {
+        // 親指のあたりにある節のうち、一番近いもの。奏者は「よく鳴る点」を探して弾くので、ぴったり節に触れるとする。
+        // 押さえるフレットで弦の長さが変わるので、同じ手の位置でも出る倍音は変わる（実際のギターと同じ）
+        const float lengthMm = static_cast<float>(kScaleLengthM) * 1000.0f * std::exp2(-static_cast<float>(fret) / 12.0f);
+        const float thumb = kPinchTouchMm * params_.pluckPosition / 0.13f / lengthMm;
+        for (const float node : { 1.0f / 8.0f, 1.0f / 7.0f, 1.0f / 6.0f, 1.0f / 5.0f, 1.0f / 4.0f, 1.0f / 3.0f, 2.0f / 5.0f, 1.0f / 2.0f })
+            if (touch == 0.0f || std::abs(node - thumb) < std::abs(touch - thumb))
+                touch = node;
+        p.level *= kPinchLevel;
+        p.pluckPosition = std::max(touch - kPinchPickOffsetMm / lengthMm, 0.03f);
+    }
+
     const float hz = midiToHz(specs_[si].openNote + fret)
                    * (dead ? std::pow(2.0f, kDeadPitchCents / 1200.0f) : 1.0f);
     strings_[si].pluck(hz, inharmonicityFor(s, fret), p, nextSeed(s));
+    if (touch > 0.0f)
+        strings_[si].touchNode(touch, natural ? kHarmonicTouchStrength : kPinchTouchStrength,
+                               (natural ? kHarmonicTouchPeriods : kPinchTouchPeriods) / hz);
     setFretGeometry(s, fret);
     for (auto& sensor : sensors_[si]) {
         if (wasActive)
@@ -790,7 +867,9 @@ void Guitar::noteOff(int midiNote, int channel)
             st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
         } else {
             stopSlide(static_cast<int>(s));
-            if (strings_[s].isDead())
+            if (st.harmonic)
+                strings_[s].release(); // 節に触れて止めるとまた鳴ってしまうので、手のひらで止める
+            else if (strings_[s].isDead())
                 strings_[s].release(0.0f); // 指は最初から触れているので、止めるときの音は出ない
             else
                 muteString(static_cast<int>(s), midiNote - specs_[s].openNote);

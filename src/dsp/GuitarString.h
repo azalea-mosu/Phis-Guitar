@@ -86,6 +86,9 @@ public:
 
     // スライド中に 1 フレット進む: 振動を続けたまま長さだけ変える。keep = 残す振動の割合（1 = 全部）
     void slideTo(float frequencyHz, float inharmonicity, float keep);
+    // ハーモニクス: 弾いた直後の弦の 1 点に軽く触れる（pluck の直後に呼ぶ）。
+    //   fromBridge: ブリッジからの距離 / 振動する長さ、strength: 0..1 吸収の強さ、seconds: 触れている時間
+    void touchNode(float fromBridge, float strength, float seconds);
     // 指が弦の上をこする音。amp = 大きさ（弦の波と同じ単位）、centerHz = 音の中心の高さ。amp = 0 で止める
     void setScrape(float amp, float centerHz);
 
@@ -238,6 +241,7 @@ private:
     void buildExcitation(float period, const PluckParams& p);
     void setFret(float frequencyHz, float inharmonicity, bool immediateLoss = true); // 分散と損失を設計し直す
     void configureLoss(Polarization& pol, bool immediate = false);
+    void placeTouch(); // touchFromBridge_ と touchStrength_ を、ループの中の櫛形フィルタに反映する
     void updatePitch(bool immediate); // コントロールレートの音程計算
     void designSupport(); // 縦と横の音程の差（支え方フィルタと音程のずらし）を設計する
 

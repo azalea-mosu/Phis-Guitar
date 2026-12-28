@@ -1001,6 +1001,34 @@ void GuitarString::setScrape(float amp, float centerHz)
                                    / static_cast<float>(sampleRate_));
 }
 
+void GuitarString::placeTouch()
+{
+    // ---- 触れた点 = ループの中の櫛形フィルタ ----
+    // 位置 d に触れると、n 倍音は sin²(π n d / L) に比例して吸収される（d が節なら 0）。
+    // これは  x' = (1 - g/2)·x[t] + (g/2)·x[t - M]  （M = 触れた点から近い端までの往復の時間）
+    // と同じ形になる: 節の倍音では x[t - M] が x[t] と同じ位相なので、まったく減らない。
+    // 遅延線の中の 1 点を書き換える方法と違い、フィルタの遅れがどこにあっても、
+    // ブリッジ近く（手のひら）にもナット近く（フレットの指）にも触れられる。
+    const double nearEnd = std::min(touchFromBridge_, 1.0f - touchFromBridge_);
+    const auto M = static_cast<std::size_t>(nearEnd * sampleRate_ / frequency_ + 0.5);
+    for (auto& pol : pol_) {
+        // loopDelay はまだ押さえていた短い長さから開放弦へ伸びている途中なので、バッファの大きさで制限する
+        pol.touchM = std::clamp<std::size_t>(M, 1, pol.delay.capacity() - 1);
+        pol.touchG = touchStrength_;
+    }
+}
+
+void GuitarString::touchNode(float fromBridge, float strength, float seconds)
+{
+    if (!active_)
+        return;
+    touchActive_ = true;
+    touchFromBridge_ = std::clamp(fromBridge, 0.02f, 0.98f);
+    touchStrength_ = std::clamp(strength, 0.0f, 1.0f);
+    touchRemaining_ = static_cast<int>(seconds * static_cast<float>(sampleRate_)); // 過ぎたら process が指を離す
+    placeTouch();
+}
+
 void GuitarString::release(float muteNoise, const ReleaseTouch& touch)
 {
     if (!active_ || released_)
@@ -1021,19 +1049,7 @@ void GuitarString::release(float muteNoise, const ReleaseTouch& touch)
         updatePitch(false);
     }
     if (touchActive_) {
-        // ---- 触れた点 = ループの中の櫛形フィルタ ----
-        // 位置 d に触れると、n 倍音は sin²(π n d / L) に比例して吸収される（d が節なら 0）。
-        // これは  x' = (1 - g/2)·x[t] + (g/2)·x[t - M]  （M = 触れた点から近い端までの往復の時間）
-        // と同じ形になる: 節の倍音では x[t - M] が x[t] と同じ位相なので、まったく減らない。
-        // 遅延線の中の 1 点を書き換える方法と違い、フィルタの遅れがどこにあっても、
-        // ブリッジ近く（手のひら）にもナット近く（フレットの指）にも触れられる。
-        const double nearEnd = std::min(touchFromBridge_, 1.0f - touchFromBridge_);
-        const auto M = static_cast<std::size_t>(nearEnd * sampleRate_ / frequency_ + 0.5);
-        for (auto& pol : pol_) {
-            // loopDelay はまだ押さえていた短い長さから開放弦へ伸びている途中なので、バッファの大きさで制限する
-            pol.touchM = std::clamp<std::size_t>(M, 1, pol.delay.capacity() - 1);
-            pol.touchG = touchStrength_;
-        }
+        placeTouch();
     }
 
     // ---- ミュートのノイズ ----
@@ -1196,7 +1212,7 @@ float GuitarString::process()
     history_.write(out);
 
     if (touchActive_ && --touchRemaining_ <= 0) {
-        touchActive_ = false; // 指を完全に押し当てて止める
+        touchActive_ = false; // ノートオフ中なら完全に押し当てて止める。ハーモニクスなら指を離す（configureLoss が見分ける）
         for (auto& pol : pol_) {
             pol.touchM = 0;
             configureLoss(pol);

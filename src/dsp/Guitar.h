@@ -26,6 +26,8 @@ enum class Articulation {
     normal,   // 通常のピッキング
     deadNote, // ブラッシング: 左手で弦に触れたまま弾く「チャッ」という音
     slide,    // スライド: 押さえたまま次の音を弾くと、指を滑らせてつなぐ
+    harmonic, // ナチュラルハーモニクス: 弦の節に触れて弾く（鍵盤 = 聞こえる高さ）
+    pinchHarmonic, // ピッキングハーモニクス: 弾いた直後に右手の親指が触れる（鍵盤 = 押さえる音）
 };
 
 struct GuitarParams {
@@ -90,7 +92,7 @@ public:
     // まだ奏法を割り当てていない鍵盤は、押しても何も起きない
     static constexpr int kKeyswitchFirst = 24;
     static constexpr int kKeyswitchLast = 35;
-    static constexpr int kNumArticulations = 3;
+    static constexpr int kNumArticulations = 5;
 
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
@@ -126,6 +128,7 @@ private:
         std::uint64_t lastNoteOn = 0;
         // スライド（指を滑らせている間だけ slideDuration > 0）。位置の単位はフレット
         int fret = 0;                // いま鳴っているフレット
+        bool harmonic = false;       // ナチュラルハーモニクス（鍵盤の音とフレットが対応しない）
         float slideFrom = 0.0f, slideTo = 0.0f;
         float slideTime = 0.0f, slideDuration = 0.0f; // 経過 / 全体 [秒]
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
@@ -149,6 +152,13 @@ private:
     float pickPositionFor(int stringIndex, int fret) const;
     void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
     void setFretGeometry(int stringIndex, int fret);
+    // ハーモニクスの弾き方: どの弦の何フレットを押さえ（0 = 開放）、何番目の倍音を鳴らすか
+    struct HarmonicChoice {
+        int string = -1;
+        int fret = 0;
+        int partial = 2;
+    };
+    HarmonicChoice chooseHarmonic(int midiNote, int onlyString) const; // onlyString: 弦の指定（-1 = 自動）
     int findSlideString(int midiNote) const;
     void startSlide(int stringIndex, int midiNote, float velocity); // 指を滑らせ始める
     void stopSlide(int stringIndex);
