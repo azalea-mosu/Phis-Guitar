@@ -254,6 +254,7 @@ private:
     float tensionCoefficient_ = 0.0f;
     float meanSquare_ = 0.0f;     // 波の二乗平均（張力変化の元）
     float meanSquareCoeff_ = 0.01f;
+    float tensionShare_ = 1.0f; // 振動のエネルギーのうち、弦を伸ばす分として数える割合（強く弾いたときだけ 1 より小さい）
     float currentRatio_ = 1.0f;
     float currentPeriod_ = 100.0f;
     int controlCounter_ = 0;

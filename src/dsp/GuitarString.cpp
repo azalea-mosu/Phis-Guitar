@@ -155,13 +155,21 @@ constexpr float kVelocityToneOctaves = 6.0f;
 // 録音 C（5F、ブリッジ PU）の弾いた直後 50ms では、中→強で 1〜16kHz が 10〜13dB、
 // 中→弱で 1〜2kHz が −6dB、4〜8kHz が −18dB 変わっていた（ノイズではなく倍音として）。
 // そこで励振に 1.5kHz より上を持ち上げる（下げる）シェルフをかけ、量をベロシティで変える。
-// ベロシティ 0.8 では 0dB（以前と同じ音）。1.0 で +12dB、0.55 で −10dB（0.8 から 0.2 あたり −8dB）。
+// ベロシティ 0.8 では 0dB（以前と同じ音）。1.0 で +14dB、0.55 で −10dB（0.8 から 0.2 あたり −8dB）。
 constexpr float kVelocityShelfHz = 1500.0f;
-constexpr float kVelocityShelfHardDb = 12.0f; // ベロシティ 0.8 → 1.0 で
+constexpr float kVelocityShelfHardDb = 14.0f; // ベロシティ 0.8 → 1.0 で
 constexpr float kVelocityShelfSoftDb = 8.0f;  // ベロシティ 0.8 → 0.6 で
-// ピックの角度を、ベロシティ 1 あたり何ラジアン変えるか。弱く弾くほど横（指板と平行）に寄せ、強く弾くほど縦に寄せる。
-// 縦の振れ幅が大きいほどフレットに当たるので、弱い音はきれいなまま、強い音だけ波形がくずれる（実機の録音 C と同じ傾向）。
-// ベロシティ 0.8 では以前と同じ角度。
+// ベロシティ 1.0 での振れ幅の倍率（0.8 で 1、間は直線）。
+// 実機は中→強で 60〜500Hz がほとんど増えず、弾いた直後以外はむしろ少し減る弦が多い。
+// ところが上のシェルフは 1 次なので、1.5kHz より下も少し持ち上げてしまう。その分を全体で下げて打ち消す。
+constexpr float kVelocityHardGain = 0.8f;
+// 強く弾いて増えた高域を、張力（音程の上がり）にどれだけ数えないか。1 でまったく数えない、0 で全部数える。
+// 実機も強く弾くと中より音程が少しだけ余分に上がる（6 弦 +3 → +9 セント）ので、1 より少し小さくする。
+constexpr float kHardTensionExponent = 0.7f;
+// ピックの角度を、ベロシティ 1 あたり何ラジアン変えるか。弱く弾くほど横（指板と平行）に寄せる。
+// 縦の振れ幅が大きいほどフレットに当たるので、弱い音はきれいなまま残る（実機の録音 C と同じ傾向）。
+// ベロシティ 0.8 より強いときは角度を変えない。以前は強いほど縦に寄せていたが、ピックアップは縦の振動を
+// 横の 2 倍拾うので低域が増えすぎ、しかもフレットに当たりすぎて 1 弦の持続音の低域が消えていた。
 constexpr float kVelocityAngle = 2.0f;
 
 float nextNoise(std::uint32_t& state)
@@ -656,7 +664,7 @@ void GuitarString::updatePitch(bool immediate)
     // 弦が大きく振れると弦が伸びて張力が上がり、音程が上がる。
     // 伸びは弦の傾きの二乗平均に比例し、傾き = 速度 / 波の速さ なので、
     // ループを回っている波の二乗平均で表せる（弦ごとの物理定数は係数に含めてある）。
-    const float tension = tensionCoefficient_ * meanSquare_;
+    const float tension = tensionCoefficient_ * tensionShare_ * meanSquare_;
     currentRatio_ = std::exp2(pitchOffsetCents_ / 1200.0f) * (1.0f + tension);
 
     const double fs = sampleRate_;
@@ -821,6 +829,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         holdPart_[i] = lp2;
     }
 
+    tensionShare_ = 1.0f;
     // ---- 強さによる明るさ: 1.5kHz より上を持ち上げる/下げるシェルフ（kVelocityShelfHz の説明） ----
     // 1 次ローパスで低い成分 low を取り出し、残り（高い成分）だけを g 倍する:  out = low + g·(x − low)
     {
@@ -830,13 +839,23 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
             const float g = std::pow(10.0f, db / 20.0f);
             const float b = std::exp(-2.0f * static_cast<float>(kPi) * kVelocityShelfHz / fs);
             float low = 0.0f;
+            float before = 0.0f, after = 0.0f; // シェルフの前と後のエネルギー
             for (std::size_t i = 0; i < len; ++i) {
+                before += excitation_[i] * excitation_[i];
                 // 保持の分はシェルフを通さない。通すと、1.5kHz より上を持ち上げたときに
                 // 保持の段差（低域が多い）の角まで持ち上がり、強く弾いたとき 60〜500Hz が +2.5〜3.4dB 増えた（実機は ±2dB）
                 const float xr = excitation_[i] - holdPart_[i];
                 low = (1.0f - b) * xr + b * low;
                 excitation_[i] = holdPart_[i] + low + g * (xr - low);
+                after += excitation_[i] * excitation_[i];
             }
+            // 強く弾いたときに足した高域は、張力の計算にほとんど入れない（kHardTensionExponent の乗数ぶんだけ残す）。
+            // 高域の鋭いパルスはエネルギーが大きく（ベロシティ 0.8 の 4〜11 倍）、そのまま数えると弾いた直後の音程が
+            // 5 弦で +170 セント、1 弦では +180 → +460 セントまで上がった（録音 C の実機は、強く弾いても +3〜9 セント）。
+            // 1 弦で上がり続けたのは、張力が揺れるとループの長さが揺れて振動が増え、張力がさらに上がる循環のため。
+            // 張力をローパスや長い平均で求める案は、0.8 の倍音・減衰まで変わってしまった（要件 56 → 52）ので使わなかった。
+            if (x > 0.0f && after > 0.0f)
+                tensionShare_ = std::pow(std::min(before / after, 1.0f), kHardTensionExponent);
         }
     }
 
@@ -860,8 +879,10 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         // 強く弾くと弦を遠くまで引っぱるのではなく、ピックが速く離れて角が鋭くなる（高域が増える）と考えられる。
         // （以前は全体も増やしていたので、強く弾くと持続音まで大きくなり、弾いた瞬間が相対的に目立たなかった）
         const float gainVelocity = std::min(p.velocity, kVelocityRef);
+        const float hard = std::max(p.velocity - kVelocityRef, 0.0f) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
+        const float hardGain = 1.0f + (kVelocityHardGain - 1.0f) * hard; // kVelocityHardGain の説明
         const float velocityGain = std::pow(gainVelocity, kVelocityGainExponent) * std::pow(kVelocityRef, 1.5f - kVelocityGainExponent);
-        const float gain = norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
+        const float gain = hardGain * norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
         for (std::size_t i = 0; i < len; ++i)
             excitation_[i] *= gain;
     }
@@ -899,7 +920,7 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
 
     // ピックが弦を押す角度で、縦と横への振り分けが決まる（毎回少しばらつく）
     // 約 35° ± 14°（ベロシティ 0.8 のとき）。範囲は 3°〜83° に収める
-    const float angle = std::clamp(0.6f + kVelocityAngle * (kVelocityRef - p.velocity), 0.05f, 1.45f)
+    const float angle = std::clamp(0.6f + kVelocityAngle * std::max(kVelocityRef - p.velocity, 0.0f), 0.05f, 1.45f)
         + 0.25f * nextNoise(rng_);
     polGain_[0] = std::cos(angle);
     polGain_[1] = std::sin(angle);
