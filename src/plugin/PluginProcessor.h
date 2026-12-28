@@ -63,6 +63,7 @@ public:
 
     // いまの奏法（phis::Articulation の番号）。オーディオスレッドが書き、GUI が表示のために読む
     std::atomic<int> currentArticulation { 0 };
+    std::atomic<int> currentString { -1 }; // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

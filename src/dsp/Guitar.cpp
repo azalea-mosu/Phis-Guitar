@@ -485,9 +485,9 @@ std::uint32_t Guitar::nextSeed(int stringIndex)
     return 0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(stringIndex);
 }
 
-int Guitar::chooseString(int midiNote) const
+int Guitar::chooseString(int midiNote, int nearFret) const
 {
-    // 鍵盤を押していない弦のうち、一番低いフレットで弾ける弦。
+    // 鍵盤を押していない弦のうち、nearFret に一番近いフレットで弾ける弦（標準の 0 なら一番低いフレット）。
     // 全部ふさがっていたら、一番低いフレットの弦を奪う（その弦の前の音は止まる）。
     int best = -1;
     int bestScore = 1 << 30;
@@ -496,7 +496,7 @@ int Guitar::chooseString(int midiNote) const
         if (fret < 0 || fret > kNumFrets)
             continue; // この弦では出せない音
         const bool busy = state_[static_cast<std::size_t>(s)].numHeld > 0;
-        const int score = fret + (busy ? 1000 : 0);
+        const int score = std::abs(fret - nearFret) + (busy ? 1000 : 0);
         if (score < bestScore) {
             bestScore = score;
             best = s;
@@ -659,6 +659,10 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         const int index = midiNote - kKeyswitchFirst;
         if (index < kNumArticulations)
             articulation_ = static_cast<Articulation>(index);
+        else if (midiNote == kKeyswitchStringAuto)
+            selectedString_ = -1;
+        else
+            selectedString_ = midiNote - kKeyswitchString6;
         return;
     }
     const bool dead = articulation_ == Articulation::deadNote;
@@ -680,6 +684,24 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         // ハーモニクスは最高フレットより上の音も出せるので、弦だけ先に決める
         if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic))
             s = candidate;
+    }
+
+    // キースイッチで弦を指定しているとき（MIDI チャンネルの指定より優先する）
+    int chordFret = 0; // 弦を自動で選ぶとき、どのフレットの近くから探すか
+    bool bySwitch = false;
+    if (selectedString_ >= 0) {
+        s = -1;
+        const auto& st = state_[static_cast<std::size_t>(selectedString_)];
+        const int fret = midiNote - specs_[static_cast<std::size_t>(selectedString_)].openNote;
+        // 1 本の弦は 1 音しか出せない。和音の 2 音目からは、左手の位置に近い別の弦に割り振る
+        const bool usedInThisChord = partOfChord && st.numHeld > 0
+                                  && static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_;
+        if (usedInThisChord)
+            chordFret = handFret_;
+        else if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic)) {
+            s = selectedString_;
+            bySwitch = true;
+        } // その弦で出せない音は、自動で選ぶ
     }
 
     // ---- スライド ----
@@ -743,11 +765,16 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     HarmonicChoice harmonic;
     if (articulation_ == Articulation::harmonic)
         harmonic = chooseHarmonic(midiNote, s);
+    if (articulation_ == Articulation::harmonic && harmonic.string < 0 && bySwitch) {
+        harmonic = chooseHarmonic(midiNote, -1); // 指定の弦では出せないハーモニクスは、出せる弦で鳴らす
+        if (harmonic.string < 0 && midiNote - specs_[static_cast<std::size_t>(s)].openNote > kNumFrets)
+            s = -1;
+    }
     const bool natural = harmonic.string >= 0; // 出せない低い音（6 弦 12F より下）は普通に弾く
     if (natural)
         s = harmonic.string;
     if (s < 0)
-        s = chooseString(midiNote);
+        s = chooseString(midiNote, chordFret);
     if (s < 0)
         return; // ギターの音域外は無視
     const auto si = static_cast<std::size_t>(s);

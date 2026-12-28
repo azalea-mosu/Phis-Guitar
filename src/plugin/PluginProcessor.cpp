@@ -203,7 +203,7 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
     //   ピッチベンド   → チョーキング（チャンネルごと）
     //   CC1  (モジュレーション) → ビブラートの深さ
     //   CC64 (サステインペダル) → レットリング
-    //   C0〜B0 のノート → キースイッチ（奏法の切り替え。phis::Guitar::noteOn の中で判断する）
+    //   C0〜B0 のノート → キースイッチ（奏法と弦の切り替え。phis::Guitar::noteOn の中で判断する）
     const int ch = m.getChannel();
     if (m.isNoteOn())
         guitar_.noteOn(m.getNoteNumber(), m.getFloatVelocity(), ch);
@@ -294,6 +294,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     }
     renderRange(buffer, pos, numSamples);
     currentArticulation.store(static_cast<int>(guitar_.articulation()));
+    currentString.store(guitar_.selectedString());
 }
 
 juce::AudioProcessorEditor* PhisGuitarProcessor::createEditor()

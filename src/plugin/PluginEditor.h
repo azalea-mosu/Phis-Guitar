@@ -56,6 +56,8 @@ private:
 
     juce::Label articulationLabel_; // いまの奏法（キースイッチは切り替えたままになるので、見て分かるように）
     int shownArticulation_ = -1;
+    juce::Label stringLabel_; // キースイッチで指定した弦
+    int shownString_ = -2;
     juce::MidiKeyboardComponent keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)

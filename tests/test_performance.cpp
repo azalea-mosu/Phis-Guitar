@@ -8,6 +8,7 @@
 //   7. ブラッシング: キースイッチで切り替わり、音はすぐ消え、ほかの弦も鳴らない
 //   8. スライド: 弾き直さず同じ弦で、半音ずつ動いて目的の音に着く。離すと戻る。2 本まとめても動く
 //   9. ハーモニクス: 狙った倍音だけが残り、指定した高さで鳴る。無い音は人工ハーモニクス。ピッキングは高い倍音が勝つ
+//  10. 弦のキースイッチ: 指定した弦で鳴る。出せない音は自動、和音の残りは別の弦
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -283,8 +284,9 @@ void testDeadNote()
     check(g.articulation() == phis::Articulation::deadNote && g.activeStringCount() == 0, "keyswitch selects dead note, makes no sound");
     g.noteOff(25);
     check(g.articulation() == phis::Articulation::deadNote, "stays selected after key release");
-    g.noteOn(30, 0.8f); // まだ何も割り当てていない鍵盤
-    check(g.articulation() == phis::Articulation::deadNote, "unassigned keyswitch is ignored");
+    g.noteOn(30, 0.8f); // 弦の指定は奏法を変えない
+    check(g.articulation() == phis::Articulation::deadNote, "string keyswitch keeps the articulation");
+    g.noteOn(35, 0.8f);
 
     // 押さえた弦も開放弦の音も、すぐ消える（共鳴した弦も残らない）
     for (const int note : { 40, 45, 52, 64, 76, 86 }) {
@@ -442,6 +444,61 @@ void testHarmonics()
     }
 }
 
+void testStringKeyswitch()
+{
+    std::printf("string keyswitch\n");
+    phis::GuitarParams p;
+    // E4 (64) は 5 本の弦で出せる。F0 = 6 弦 … A#0 = 1 弦
+    for (int k = 0; k < 6; ++k) {
+        auto g = makeGuitar(p);
+        g.noteOn(29 + k, 0.8f);
+        g.noteOff(29 + k);
+        const int note = k == 0 ? 60 : 64;
+        g.noteOn(note, 0.8f);
+        run(g, 0.05);
+        check(g.selectedString() == k && g.stringOfLastNote() == k, "note plays on the selected string");
+    }
+    auto g = makeGuitar(p);
+    g.noteOn(29, 0.8f); // 6 弦
+    g.noteOn(76, 0.8f); // 6 弦では 36F になる → 自動（1 弦 12F）
+    check(g.stringOfLastNote() == 5, "unplayable on that string -> automatic");
+    run(g, 0.2);
+    g.noteOff(76);
+    run(g, 0.2);
+    // 和音: 6 弦 8F の C のパワーコード。最初の音は 6 弦、残りは 8〜10F に近い弦（5・4 弦）
+    g.noteOn(48, 0.8f);
+    check(g.stringOfLastNote() == 0, "chord: first note on the selected string");
+    g.noteOn(55, 0.8f);
+    check(g.stringOfLastNote() == 1, "chord: second note goes to the next string near the hand");
+    g.noteOn(60, 0.8f);
+    check(g.stringOfLastNote() == 2, "chord: third note too");
+    run(g, 0.3);
+    check(g.activeStringCount() >= 3, "chord: all notes sound");
+    for (const int n : { 48, 55, 60 })
+        g.noteOff(n);
+    // 指定した弦の上でハンマリングする
+    run(g, 0.3);
+    g.noteOn(30, 0.8f); // 5 弦
+    g.noteOn(57, 0.8f);
+    run(g, 0.2);
+    g.noteOn(59, 0.8f);
+    check(g.stringOfLastNote() == 1, "legato stays on the selected string");
+    g.noteOff(59);
+    g.noteOff(57);
+    // B0 で自動に戻る: A3 (57) は 3 弦 2F
+    g.noteOn(35, 0.8f);
+    run(g, 0.3);
+    g.noteOn(57, 0.8f);
+    check(g.selectedString() == -1 && g.stringOfLastNote() == 3, "B0 -> automatic again");
+
+    // ナチュラルハーモニクスの位置も選べる: E4 は自動だと 5 弦 7F、6 弦を指定すると 6 弦 5F
+    auto h = makeGuitar(p);
+    h.noteOn(27, 0.8f);
+    h.noteOn(29, 0.8f);
+    h.noteOn(64, 0.8f);
+    check(h.stringOfLastNote() == 0, "harmonic on the selected string");
+}
+
 int main()
 {
     testTensionGlide();
@@ -454,6 +511,7 @@ int main()
     testDeadNote();
     testSlide();
     testHarmonics();
+    testStringKeyswitch();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

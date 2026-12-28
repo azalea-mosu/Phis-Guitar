@@ -89,10 +89,12 @@ public:
     static constexpr int kNumPickups = 3; // ブリッジ, ミドル, ネック
     static constexpr int kMaxHeldPerString = 4;
     // キースイッチに使う 1 オクターブ（Cubase の表記で C0〜B0）。C0 から順に Articulation の並びと対応する。
-    // まだ奏法を割り当てていない鍵盤は、押しても何も起きない
+    // 続く F0〜A#0 は弦の指定（6 弦 → 1 弦）、B0 は自動に戻す
     static constexpr int kKeyswitchFirst = 24;
     static constexpr int kKeyswitchLast = 35;
     static constexpr int kNumArticulations = 5;
+    static constexpr int kKeyswitchString6 = 29;    // F0
+    static constexpr int kKeyswitchStringAuto = 35; // B0
 
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
@@ -101,6 +103,7 @@ public:
     void noteOn(int midiNote, float velocity, int channel = 1);
     void noteOff(int midiNote, int channel = 1);
     Articulation articulation() const { return articulation_; }
+    int selectedString() const { return selectedString_; } // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
     void pitchBend(int channel, float value); // value: -1..+1
     void modWheel(float value);               // 0..1
     void sustainPedal(bool down);
@@ -146,7 +149,7 @@ private:
         float impactLp1 = 0.0f, impactLp2 = 0.0f;      // 衝突音の高域を削るローパス（2 段）の状態
     };
 
-    int chooseString(int midiNote) const;
+    int chooseString(int midiNote, int nearFret = 0) const;
     int findLegatoString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;
     float pickPositionFor(int stringIndex, int fret) const;
@@ -219,6 +222,7 @@ private:
     float bridgeInvMass_ = 0.0f;  // 1 / ブリッジの質量（0 = つながりなし）
     float bridgeDamping_ = 0.0f;
     Articulation articulation_ = Articulation::normal;
+    int selectedString_ = -1;          // キースイッチで指定した弦（-1 = 自動）
     bool handMuting_ = false;          // ブラッシング中で、左手が弾いていない弦にも触れている
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
