@@ -10,6 +10,7 @@
 //   9. ハーモニクス: 狙った倍音だけが残り、指定した高さで鳴る。無い音は人工ハーモニクス。ピッキングは高い倍音が勝つ
 //  10. 弦のキースイッチ: 指定した弦で鳴る。出せない音は自動、和音の残りは別の弦
 //  11. アーム: 弦ごとに違う量だけ下がり、離すと少し揺れて正確に元へ戻る
+//  12. 弦ノイズ: 手が大きく動いたときだけ鳴る。0 なら何も変わらない
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -581,6 +582,61 @@ void testArm()
     check(cents(k.stringPitchRatio(3)) < -300.0, "Arm knob works without the wheel");
 }
 
+void testFingerNoise()
+{
+    std::printf("finger noise\n");
+    // 同じ演奏を弦ノイズあり・なしで鳴らし、差 = 弦ノイズだけを取り出す
+    const auto noiseOf = [](int first, int second, double gap, double from, double to) {
+        std::vector<float> x[2];
+        for (const int on : { 0, 1 }) {
+            phis::GuitarParams p;
+            p.fingerNoise = on ? 0.5f : 0.0f;
+            auto g = makeGuitar(p);
+            g.noteOn(first, 0.8f);
+            run(g, 0.4, &x[on]);
+            g.noteOff(first);
+            run(g, gap, &x[on]);
+            g.noteOn(second, 0.8f);
+            run(g, 0.5, &x[on]);
+        }
+        for (std::size_t i = 0; i < x[0].size(); ++i)
+            x[1][i] -= x[0][i];
+        return rmsDb(x[1], from, to);
+    };
+    const double shift = noiseOf(43, 50 + 5, 0.05, 0.45, 0.60); // 6 弦 3F → 3 弦の開放（手は動かない）
+    const double big = noiseOf(43, 73, 0.05, 0.45, 0.60);       // 6 弦 3F → 1 弦 9F
+    const double late = noiseOf(43, 73, 0.8, 1.25, 1.40);       // 長く空いたら鳴らない
+    const double lift = noiseOf(43, 73, 0.05, 0.40, 0.44);      // 指を離すときの小さな音
+    std::printf("    shift %.0f dB, no shift %.0f dB, after a rest %.0f dB, lift %.0f dB\n", big, shift, late, lift);
+    check(big > -70.0 && big < -30.0, "a position shift squeaks, quietly");
+    check(shift < big - 20.0, "no squeak without a shift");
+    check(late < big - 30.0, "no squeak after a rest");
+    // バレーコードを 5F から 3F へ 2 フレットずらす（どちらの和音も人差し指が一番低いフレット）
+    {
+        std::vector<float> x[2];
+        for (const int on : { 0, 1 }) {
+            phis::GuitarParams p;
+            p.fingerNoise = on ? 0.5f : 0.0f;
+            auto g = makeGuitar(p);
+            g.noteOn(29, 0.8f); // 根音は 6 弦
+            for (const int root : { 45, 43 }) {
+                for (const int n : { 0, 7, 12 })
+                    g.noteOn(root + n, 0.7f);
+                run(g, 0.4, &x[on]);
+                for (const int n : { 0, 7, 12 })
+                    g.noteOff(root + n);
+                run(g, 0.05, &x[on]);
+            }
+        }
+        for (std::size_t i = 0; i < x[0].size(); ++i)
+            x[1][i] -= x[0][i];
+        const double chord = rmsDb(x[1], 0.45, 0.55);
+        std::printf("    chord moved by 2 frets: %.0f dB\n", chord);
+        check(chord > lift, "barre chord moved by 2 frets squeaks");
+    }
+    check(lift < big && lift > -100.0, "lifting a finger is quieter");
+}
+
 int main()
 {
     testTensionGlide();
@@ -595,6 +651,7 @@ int main()
     testHarmonics();
     testStringKeyswitch();
     testArm();
+    testFingerNoise();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

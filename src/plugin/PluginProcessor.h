@@ -100,6 +100,7 @@ private:
     std::atomic<float>* fretBuzzParam_ = nullptr;
     std::atomic<float>* sympatheticParam_ = nullptr;
     std::atomic<float>* humParam_ = nullptr;
+    std::atomic<float>* fingerNoiseParam_ = nullptr;
     std::atomic<float>* humFreqParam_ = nullptr;
     std::atomic<float>* pickupLevelParam_[3] {};  // ブリッジ, ミドル, ネック
     std::atomic<float>* stringLevelParam_[6] {};  // 6 弦 → 1 弦

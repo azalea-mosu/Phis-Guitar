@@ -69,6 +69,8 @@ struct GuitarParams {
     // ---- ノイズ ----
     // ハム: 電源（蛍光灯・アンプ・PC など）の磁界をコイルが拾う音。0 で無し、0.5 で実機の録音と同じくらい。
     float humLevel = 0.0f;           // 0..1
+    // 弦ノイズ: 左手の移動や指を離すときに、巻弦の溝をこする音。0 で無し
+    float fingerNoise = 0.0f;        // 0..1
     int humFreqHz = 50;              // 電源周波数: 東日本 50Hz / 西日本 60Hz
 
     // ---- 共鳴 ----
@@ -227,6 +229,26 @@ private:
     Articulation articulation_ = Articulation::normal;
     int selectedString_ = -1;          // キースイッチで指定した弦（-1 = 自動）
     bool handMuting_ = false;          // ブラッシング中で、左手が弾いていない弦にも触れている
+    // ---- 弦ノイズ（左手の指が巻弦をこする音）----
+    // 左手は handLow_ 〜 handLow_+3 フレットを押さえられる「窓」とみなし、届かない音が来たら必要なだけ動かす
+    int handLow_ = 5;
+    int handChordStart_ = 5;             // いまの和音（または単音）を弾く前の handLow_
+    int handChordMin_ = 0;               // いまの和音で押さえた一番低いフレット（0 = まだ押さえていない）
+    int woundString_ = -1;               // 最後に押さえた巻弦（-1 = まだ無い）
+    std::uint64_t woundReleased_ = 0;    // その弦から指を離した時刻
+    struct Squeak {                      // 鳴っているこすれ音（一度に 1 つ）
+        float time = 0.0f, duration = 0.0f; // 経過 / 全体 [秒]。duration 0 = 鳴っていない
+        float distance = 0.0f;              // 指が動く距離 [m]
+        float wireMm = 0.3f;                // 巻線の太さ
+        float amp = 0.0f, ampTarget = 0.0f;
+        float f = 0.1f;                     // フィルタの係数（中心の高さ）
+        float low = 0.0f, band = 0.0f;      // フィルタの状態
+        std::uint32_t rng = 1;
+    } squeak_;
+    void moveHand(int fret, bool partOfChord, bool audible);
+    void startSqueak(int stringIndex, float distanceM, float durationSec);
+    void updateSqueak(float dt);
+    float renderSqueak();
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;

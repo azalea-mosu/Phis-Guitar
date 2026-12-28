@@ -206,6 +206,18 @@ constexpr float kScrapeGainWound = 0.005f;  // 1 m/s のとき
 constexpr float kScrapeGainPlain = 0.0015f;
 constexpr float kScrapePlainHz = 3000.0f;
 
+// ---- 弦ノイズ ----
+// 大きさ（つまみ 1、指の速さ 1 m/s のとき。速さの平方根に比例させる）[V]。
+// 速さに比例させると、大きな移動だけが演奏と同じくらいうるさくなり、小さな音は聞こえなかった。
+// 耳で決めた仮の値（実機の録音はまだ無い）
+constexpr float kSqueakVolts = 0.018f;
+constexpr float kSqueakMaxHz = 5000.0f;     // 指先は柔らかいので、溝を速く越えても高い音はあまり出ない
+constexpr int kHandSpan = 3;                // 手を動かさずに届く幅（人差し指 〜 小指）[フレット]
+constexpr int kSqueakMinShift = 2;          // これより小さい移動は、指を浮かせて済ませるとみなす
+constexpr float kSqueakMemorySec = 0.5f;    // 指を離してからこれより長く空いたら、移動の音は出さない（もう動き終わっている）
+constexpr float kLiftDistanceM = 0.006f;    // 指を離すとき、弦の上をわずかに滑る距離と時間
+constexpr float kLiftSec = 0.035f;
+
 // ---- トレモロアーム ----
 // 引き上げられる量（3 弦で何半音か）。ブリッジ後ろのすき間で決まるので、押し下げる側よりずっと狭い
 constexpr float kArmUpSemitones = 1.5f;
@@ -341,6 +353,9 @@ void Guitar::prepare(double sampleRate)
     for (auto& st : state_)
         st = StringState {};
     channelBend_.fill(0.0f);
+    squeak_ = Squeak {};
+    handLow_ = handChordStart_ = 5;
+    woundString_ = -1;
     armWheel_ = armPosition_ = armVelocity_ = 0.0f;
     clock_ = 0;
     lastNoteOnClock_ = 0;
@@ -616,6 +631,7 @@ void Guitar::startSlide(int stringIndex, int midiNote, float velocity)
     st.slideDuration = std::max(0.015f, kSlideSecPerRootFret * std::sqrt(std::abs(st.slideTo - from))
                                             * std::exp2(kSlideVelocityOctaves * (0.8f - velocity)));
     handFret_ = target;
+    moveHand(target, false, false); // こする音はスライドの側で出す
 }
 
 void Guitar::stopSlide(int stringIndex)
@@ -664,8 +680,10 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     const int fret = midiNote - specs_[si].openNote;
-    if (fret > 0)
+    if (fret > 0) {
         handFret_ = fret;
+        moveHand(fret, false, false); // 指を足す・離すだけなので、こすれない
+    }
     stopSlide(stringIndex);
     state_[si].fret = fret;
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
@@ -804,6 +822,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         return;
     if (fret > 0)
         handFret_ = fret;
+    moveHand(fret, partOfChord, !dead && !natural); // ブラッシングとハーモニクスは弦を押さえないので、こすれない
+    if (fret > 0 && !dead && !natural && kWrapWireMm[si] > 0.0f)
+        woundString_ = s;
     if (dead) {
         // 開放弦の音を指定されても、指は弦に触れている。いま左手がある位置に触れているとみなす
         if (fret == 0)
@@ -921,6 +942,11 @@ void Guitar::noteOff(int midiNote, int channel)
                 strings_[s].release(0.0f); // 指は最初から触れているので、止めるときの音は出ない
             else
                 muteString(static_cast<int>(s), midiNote - specs_[s].openNote);
+            if (static_cast<int>(s) == woundString_) {
+                woundReleased_ = clock_;
+                if (st.fret > 0 && !st.harmonic && !strings_[s].isDead() && squeak_.duration <= 0.0f)
+                    startSqueak(woundString_, kLiftDistanceM, kLiftSec);
+            }
         }
         return;
     }
@@ -981,6 +1007,80 @@ int Guitar::activeStringCount() const
     return n;
 }
 
+void Guitar::moveHand(int fret, bool partOfChord, bool audible)
+{
+    if (!partOfChord) {
+        handChordStart_ = handLow_;
+        handChordMin_ = 0;
+    }
+    if (fret <= 0)
+        return; // 開放弦は左手を使わない
+    const int before = std::abs(handLow_ - handChordStart_);
+    // 窓に入っていれば動かない。はみ出したら、届くところまでだけ動かす
+    handLow_ = std::clamp(handLow_, fret - kHandSpan, fret);
+    // 和音では、一番低いフレットに人差し指がいるとみなす
+    const bool second = handChordMin_ > 0;
+    handChordMin_ = second ? std::min(handChordMin_, fret) : fret;
+    if (second)
+        handLow_ = std::max(handChordMin_, fret - kHandSpan);
+    // 和音は 1 音ずつ届くので、弾く前からの合計で判断する（1 つの和音で鳴らすのは 1 回だけ）
+    const int shift = std::abs(handLow_ - handChordStart_);
+    if (!audible || params_.fingerNoise <= 0.0f || shift < kSqueakMinShift || before >= kSqueakMinShift || woundString_ < 0)
+        return;
+    const auto& st = state_[static_cast<std::size_t>(woundString_)];
+    const bool touching = st.numHeld > 0 || static_cast<double>(clock_ - woundReleased_) < kSqueakMemorySec * sampleRate_;
+    if (!touching)
+        return;
+    // フレット k はブリッジから L·2^(-k/12) の位置 → 2 つの位置の差が指の動く距離
+    const double distance = kScaleLengthM * std::abs(std::pow(2.0, -handLow_ / 12.0) - std::pow(2.0, -handChordStart_ / 12.0));
+    startSqueak(woundString_, static_cast<float>(distance), kSlideSecPerRootFret * std::sqrt(static_cast<float>(shift)));
+}
+
+void Guitar::startSqueak(int stringIndex, float distanceM, float durationSec)
+{
+    if (params_.fingerNoise <= 0.0f)
+        return;
+    // 毎回少しずつ違う速さで動かす（±20%）
+    squeak_.rng = squeak_.rng * 1664525u + 1013904223u;
+    const float jitter = static_cast<float>(static_cast<std::int32_t>(squeak_.rng)) * (0.2f / 2147483648.0f);
+    squeak_.time = 0.0f;
+    squeak_.duration = durationSec * (1.0f + jitter);
+    squeak_.distance = distanceM;
+    squeak_.wireMm = kWrapWireMm[static_cast<std::size_t>(stringIndex)];
+}
+
+void Guitar::updateSqueak(float dt)
+{
+    auto& q = squeak_;
+    q.ampTarget = 0.0f;
+    if (q.duration <= 0.0f)
+        return;
+    q.time += dt;
+    if (q.time >= q.duration) {
+        q.duration = 0.0f;
+        return;
+    }
+    // 指の速さは中ほどで一番速い（スライドと同じ動き方）。溝を越える回数/秒 = 速さ ÷ 巻線の太さ が音の高さになり、
+    // 動き出しと止まり際で高さが上下する → 「キュッ」と聞こえる
+    const float x = q.time / q.duration;
+    const float speed = q.distance * 6.0f * x * (1.0f - x) / q.duration;
+    const float hz = std::clamp(speed * 1000.0f / q.wireMm, 200.0f, kSqueakMaxHz);
+    q.ampTarget = params_.fingerNoise * kSqueakVolts * std::sqrt(speed);
+    q.f = 2.0f * std::sin(static_cast<float>(kPi) * hz / static_cast<float>(sampleRate_));
+}
+
+float Guitar::renderSqueak()
+{
+    // ノイズを状態変数フィルタのバンドパスに通す。Q ≈ 4 で、うっすら音程が感じられる
+    auto& q = squeak_;
+    q.rng = q.rng * 1664525u + 1013904223u;
+    const float noise = static_cast<float>(static_cast<std::int32_t>(q.rng)) * (1.0f / 2147483648.0f);
+    q.amp += 0.02f * (q.ampTarget - q.amp); // 約 1ms で滑らかに
+    q.low += q.f * q.band;
+    q.band += q.f * (q.amp * noise - q.low - 0.25f * q.band);
+    return q.band;
+}
+
 void Guitar::updateArm(float dt)
 {
     const float target = std::clamp(params_.arm + armWheel_, -1.0f, 1.0f);
@@ -1027,6 +1127,7 @@ void Guitar::updateControls()
     const float vibrato = modWheel_ * params_.vibratoDepthCents * 0.5f * (1.0f - std::cos(vibratoPhase_));
 
     updateArm(static_cast<float>(interval / sampleRate_));
+    updateSqueak(static_cast<float>(interval / sampleRate_));
 
     // ベンドは 10ms で滑らかに追従させる（MIDI の値は階段状なので）
     const auto smooth = static_cast<float>(1.0 - std::exp(-interval / (0.010 * sampleRate_)));
@@ -1191,6 +1292,13 @@ void Guitar::render(float* out, int numSamples)
             const float hum = humGain_ * renderHumSample();
             for (float& e : emf)
                 e += hum;
+        }
+
+        // 弦ノイズ: こすれは弦全体を細かく揺らすので、3 つのピックアップに同じように入るとみなす
+        if (squeak_.duration > 0.0f || std::abs(squeak_.amp) + std::abs(squeak_.band) + std::abs(squeak_.low) > 1.0e-8f) {
+            const float noise = renderSqueak();
+            for (float& e : emf)
+                e += noise;
         }
 
         // 回路を通して、ケーブルの先の電圧 [V] を出力（0 dBFS = 1V）

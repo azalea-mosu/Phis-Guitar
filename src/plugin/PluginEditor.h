@@ -36,7 +36,7 @@ private:
 
     PhisGuitarProcessor& processor_;
     std::array<Knob, 20> knobs_;
-    std::array<Knob, 10> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + ハム
+    std::array<Knob, 11> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + 弦ノイズ + ハム
 
     // ハムの周波数（50 / 60Hz）
     juce::ComboBox humFreq_;
