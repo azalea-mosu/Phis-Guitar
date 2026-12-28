@@ -5,6 +5,7 @@
 //   3. レガート: 押さえたまま弾いた音は同じ弦で鳴り、離すと前の音へ戻る
 //   4. パームミュート: 減衰がはっきり速くなる
 //   5. 弦指定モード: MIDI チャンネルで弦が決まる
+//   7. ブラッシング: キースイッチで切り替わり、音はすぐ消え、ほかの弦も鳴らない
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -269,6 +270,52 @@ void testHum()
     }
 }
 
+void testDeadNote()
+{
+    std::printf("dead note (keyswitch)\n");
+    phis::GuitarParams p;
+    auto g = makeGuitar(p);
+    std::vector<float> ks;
+    g.noteOn(25, 0.8f); // C#0 = ブラッシング
+    run(g, 0.1, &ks);
+    check(g.articulation() == phis::Articulation::deadNote && g.activeStringCount() == 0, "keyswitch selects dead note, makes no sound");
+    g.noteOff(25);
+    check(g.articulation() == phis::Articulation::deadNote, "stays selected after key release");
+    g.noteOn(30, 0.8f); // まだ何も割り当てていない鍵盤
+    check(g.articulation() == phis::Articulation::deadNote, "unassigned keyswitch is ignored");
+
+    // 押さえた弦も開放弦の音も、すぐ消える（共鳴した弦も残らない）
+    for (const int note : { 40, 45, 52, 64, 76, 86 }) {
+        auto d = makeGuitar(p);
+        std::vector<float> x;
+        d.noteOn(25, 0.8f);
+        d.noteOn(note, 0.8f);
+        run(d, 0.6, &x);
+        const double drop = rmsDb(x, 0.0, 0.03) - rmsDb(x, 0.25, 0.4);
+        std::printf("    note %d: 0-30ms %.1f dB, falls %.1f dB by 0.25s\n", note, rmsDb(x, 0.0, 0.03), drop);
+        check(drop > 35.0, "dies away quickly");
+    }
+
+    // 鍵盤を離しても、止める音は出ない
+    auto a = makeGuitar(p);
+    std::vector<float> x;
+    a.noteOn(25, 0.8f);
+    a.noteOn(45, 0.8f);
+    run(a, 0.2, &x);
+    a.noteOff(45);
+    run(a, 0.3, &x);
+    check(rmsDb(x, 0.2, 0.5) < rmsDb(x, 0.0, 0.03) - 35.0, "note off adds no noise");
+
+    // C0 で通常に戻ると、押さえたままの音に続けて弾いても普通にピッキングされて伸びる
+    std::vector<float> y;
+    g.noteOn(57, 0.8f);
+    run(g, 0.2);
+    g.noteOn(24, 0.8f);
+    g.noteOn(59, 0.8f);
+    run(g, 1.0, &y);
+    check(g.articulation() == phis::Articulation::normal && rmsDb(y, 0.7, 1.0) > rmsDb(y, 0.0, 0.05) - 25.0, "back to normal: note sustains");
+}
+
 int main()
 {
     testTensionGlide();
@@ -278,6 +325,7 @@ int main()
     testChannelMode();
     testTouchHarmonics();
     testHum();
+    testDeadNote();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

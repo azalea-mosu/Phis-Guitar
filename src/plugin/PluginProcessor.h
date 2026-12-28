@@ -61,6 +61,9 @@ public:
     // 画面上の鍵盤の状態。GUI スレッドで押された鍵を processBlock で MIDI に変換する。
     juce::MidiKeyboardState keyboardState;
 
+    // いまの奏法（phis::Articulation の番号）。オーディオスレッドが書き、GUI が表示のために読む
+    std::atomic<int> currentArticulation { 0 };
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void handleMidi(const juce::MidiMessage& m);

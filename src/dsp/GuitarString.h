@@ -103,6 +103,9 @@ public:
         float horizontalHighDbPerPass = 0.0f; // 横の振動が 8kHz で 1 周ごとに余分に失う量 [dB]（プレーン弦）
     };
     void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
+    // ブラッシング: 左手の指が弦に軽く触れたまま（フレットには押し付けない）弾く。pluck の前に呼ぶ
+    void setDead(bool dead) { dead_ = dead; }
+    bool isDead() const { return dead_; }
     // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。
     //   beta: ブリッジからの距離 / 振動する長さ（0..1）、gap: 隙間 [ループの波を積分した単位]
     // 弦がフレットより下へ沈もうとしたら、その点で弦を止める（跳ね返らない衝突なので必ずエネルギーが減る）。
@@ -266,6 +269,7 @@ private:
 
     DecayParams decay_;
     float palmMute_ = 0.0f;
+    bool dead_ = false; // 左手の指が弦に触れている（ブラッシング）
     FrettedLoss fretted_;
     struct FretContact {
         float beta = 0.0f;

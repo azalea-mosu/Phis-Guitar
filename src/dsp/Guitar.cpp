@@ -501,6 +501,15 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
 
 void Guitar::noteOn(int midiNote, float velocity, int channel)
 {
+    // キースイッチ: 音は出さず、これから弾く音の奏法だけを変える（鳴っている音はそのまま）
+    if (midiNote >= kKeyswitchFirst && midiNote <= kKeyswitchLast) {
+        const int index = midiNote - kKeyswitchFirst;
+        if (index < kNumArticulations)
+            articulation_ = static_cast<Articulation>(index);
+        return;
+    }
+    const bool dead = articulation_ == Articulation::deadNote;
+
     // 時刻は「1 始まり」で覚える（0 = まだ一度も弾いていない）。
     // 符号なし整数の引き算は、小さい方から大きい方を引くと巨大な数に化けるので、
     // 必ず now >= lastNoteOnClock_ になるようにしてから引く。
@@ -521,7 +530,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
 
     // ---- ハンマリング / プリング ----
     // 指定された弦（なければ自動で探した弦）を押さえたまま、届く範囲の別の音を弾いたとき
-    if (params_.autoLegato && !partOfChord) {
+    // ブラッシングは 1 音ずつ弾く奏法なので、つなげない
+    if (params_.autoLegato && !partOfChord && !dead) {
         int legatoString = -1;
         if (s >= 0) {
             const auto& st = state_[static_cast<std::size_t>(s)];
@@ -531,7 +541,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         } else {
             legatoString = findLegatoString(midiNote);
         }
-        if (legatoString >= 0 && strings_[static_cast<std::size_t>(legatoString)].isActive()) {
+        // ブラッシングした弦はもう止まっているので、叩いてもつながらない。普通に弾く
+        if (legatoString >= 0 && strings_[static_cast<std::size_t>(legatoString)].isActive()
+            && !strings_[static_cast<std::size_t>(legatoString)].isDead()) {
             auto& st = state_[static_cast<std::size_t>(legatoString)];
             const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
             // 上がる = ハンマリング（指で叩く）、下がる = プリング（指ではじく）
@@ -554,9 +566,19 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     if (s < 0)
         return; // ギターの音域外は無視
     const auto si = static_cast<std::size_t>(s);
-    const int fret = midiNote - specs_[si].openNote;
+    int fret = midiNote - specs_[si].openNote;
     if (fret > 0)
         handFret_ = fret;
+    if (dead) {
+        // 開放弦の音を指定されても、指は弦に触れている。いま左手がある位置に触れているとみなす
+        if (fret == 0)
+            fret = handFret_;
+        // 寝かせた指はほかの弦にも触れるので、押さえていない弦の余韻や共鳴も止まる
+        for (std::size_t i = 0; i < strings_.size(); ++i)
+            if (i != si && state_[i].numHeld == 0 && !state_[i].pendingRelease)
+                strings_[i].release(0.0f);
+    }
+    handMuting_ = dead;
 
     PluckParams p;
     p.velocity = velocity;
@@ -579,7 +601,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
-    strings_[si].pluck(midiToHz(midiNote), inharmonicityFor(s, fret), p, nextSeed(s));
+    strings_[si].setDead(dead);
+    strings_[si].pluck(midiToHz(specs_[si].openNote + fret), inharmonicityFor(s, fret), p, nextSeed(s));
     setFretGeometry(s, fret);
     for (auto& sensor : sensors_[si]) {
         if (wasActive)
@@ -624,7 +647,10 @@ void Guitar::noteOff(int midiNote, int channel)
         } else if (sustain_) {
             st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
         } else {
-            muteString(static_cast<int>(s), midiNote - specs_[s].openNote);
+            if (strings_[s].isDead())
+                strings_[s].release(0.0f); // 指は最初から触れているので、止めるときの音は出ない
+            else
+                muteString(static_cast<int>(s), midiNote - specs_[s].openNote);
         }
         return;
     }
@@ -667,6 +693,7 @@ void Guitar::wakeOpenString(int stringIndex)
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     strings_[si].setFrettedLoss(frettedLossFor(stringIndex, 0));
+    strings_[si].setDead(false);
     strings_[si].wakeFree(midiToHz(specs_[si].openNote), inharmonicityFor(stringIndex, 0));
     setFretGeometry(stringIndex, 0);
     for (auto& sensor : sensors_[si])
@@ -743,7 +770,7 @@ void Guitar::render(float* out, int numSamples)
         if (bridgeInvMass_ > 0.0f) {
             for (std::size_t s = 0; s < strings_.size(); ++s) {
                 if (!strings_[s].isActive()) {
-                    if (std::abs(vb) < kBridgeWake || state_[s].numHeld > 0)
+                    if (std::abs(vb) < kBridgeWake || state_[s].numHeld > 0 || handMuting_)
                         continue;
                     wakeOpenString(static_cast<int>(s));
                 }

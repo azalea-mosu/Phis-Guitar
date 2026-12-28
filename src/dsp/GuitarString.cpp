@@ -92,6 +92,14 @@ constexpr float kReleaseT60High = 0.03f;
 constexpr float kPalmMuteT60 = 0.35f;
 constexpr float kPalmMuteT60High = 0.04f;
 
+// ブラッシング（左手で弦に触れたまま弾く）: 波が 1 往復するたびに指が吸い取る量 [dB]。
+// 減衰「時間」ではなく「1 往復あたり」で決めるのは、指は波が通るたびに一定の割合を吸うため。
+// 周期の長い低音弦ほど「ボッ」と長めに、高音弦ほど「チッ」と短くなる。
+// 柔らかい指は細かい振動ほどよく吸うので、高域は多めにする。
+// （実機のブラッシングの録音はまだ無いので、音の長さの見当で決めた仮の値。40dB 下がるまで 6 弦 5F で約 0.1 秒、1 弦 5F で約 0.03 秒）
+constexpr double kDeadLossDb = 4.0;      // 基音
+constexpr double kDeadLossHighDb = 7.0;  // 4kHz
+
 // 弾き直したとき、前の振動をどれだけ残すか
 constexpr float kRepluckRemain = 0.25f;
 
@@ -483,7 +491,10 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     auto perPeriod = [&](double t60) { return std::pow(10.0, -3.0 / (f * t60)); };
     LossFilter::Coefficients c;
     const double fw1 = w1 * fs / (2.0 * kPi);
-    if (fixedCurve || fw1 <= 2.0 * f) {
+    if (dead_) {
+        // 鍵盤を離しても指はもう触れているので、released_ かどうかでは変わらない
+        c = LossFilter::design2(w0, std::pow(10.0, -kDeadLossDb / 20.0), w1, std::pow(10.0, -kDeadLossHighDb / 20.0));
+    } else if (fixedCurve || fw1 <= 2.0 * f) {
         c = LossFilter::design2(w0, perPeriod(t60Low), w1, perPeriod(t60High));
     } else {
         // 基音・中間（対数で真ん中）・4kHz の 3 点で、上の rate() のカーブに合わせる。
@@ -502,7 +513,7 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // ---- 開放弦のデッドスポット（GuitarString.h の kDeadSpot の説明）----
     // 減衰の速さを中心で kDeadSpotRate [1/秒] 増やす = 1 周あたり 60·rate/f [dB] だけ下げるピーキングフィルタ。
     // ゲインが 1 にとても近いので、位相のずれ（音程への影響）は無視できる。
-    pol.useDeadSpot = !fretted && !fixedCurve;
+    pol.useDeadSpot = !fretted && !fixedCurve && !dead_;
     if (pol.useDeadSpot) {
         const double dB = -60.0 * kDeadSpotRate / f;
         const double A = std::pow(10.0, dB / 40.0);

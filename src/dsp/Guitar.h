@@ -21,6 +21,12 @@
 
 namespace phis {
 
+// 奏法。キースイッチ（音域より下の鍵盤）で切り替え、次に切り替えるまで続く
+enum class Articulation {
+    normal,   // 通常のピッキング
+    deadNote, // ブラッシング: 左手で弦に触れたまま弾く「チャッ」という音
+};
+
 struct GuitarParams {
     // 減衰の初期値は実機（ストラト開放弦、ネック PU で減衰しきるまで）の測定から。
     float sustainT60 = 40.0f;     // 6 弦開放の基音の減衰時間 [秒]
@@ -79,6 +85,11 @@ public:
     static constexpr int kNumFrets = 22;
     static constexpr int kNumPickups = 3; // ブリッジ, ミドル, ネック
     static constexpr int kMaxHeldPerString = 4;
+    // キースイッチに使う 1 オクターブ（Cubase の表記で C0〜B0）。C0 から順に Articulation の並びと対応する。
+    // まだ奏法を割り当てていない鍵盤は、押しても何も起きない
+    static constexpr int kKeyswitchFirst = 24;
+    static constexpr int kKeyswitchLast = 35;
+    static constexpr int kNumArticulations = 2;
 
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
@@ -86,6 +97,7 @@ public:
     // channel は MIDI チャンネル 1〜16（ベンドの適用先と、弦指定モードで使う）
     void noteOn(int midiNote, float velocity, int channel = 1);
     void noteOff(int midiNote, int channel = 1);
+    Articulation articulation() const { return articulation_; }
     void pitchBend(int channel, float value); // value: -1..+1
     void modWheel(float value);               // 0..1
     void sustainPedal(bool down);
@@ -187,6 +199,8 @@ private:
     float bridgeVelocity_ = 0.0f; // ブリッジの速度
     float bridgeInvMass_ = 0.0f;  // 1 / ブリッジの質量（0 = つながりなし）
     float bridgeDamping_ = 0.0f;
+    Articulation articulation_ = Articulation::normal;
+    bool handMuting_ = false;          // ブラッシング中で、左手が弾いていない弦にも触れている
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;

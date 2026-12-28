@@ -91,12 +91,28 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     stringModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "stringMode", stringMode_);
 
-    // ギターの音域 E2(40) 〜 E6(88) あたりを表示
-    keyboard_.setAvailableRange(40, 88);
+    articulationLabel_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(articulationLabel_);
+
+    // キースイッチ C0(24) 〜 ギターの最高音のあたり E5(88) を表示（Cubase の表記）
+    keyboard_.setAvailableRange(phis::Guitar::kKeyswitchFirst, 88);
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
     setSize(840, 720);
+    timerCallback(); // 開いた瞬間から表示しておく
+    startTimerHz(20);
+}
+
+void PhisGuitarEditor::timerCallback()
+{
+    const int a = processor_.currentArticulation.load();
+    if (a == shownArticulation_)
+        return;
+    shownArticulation_ = a;
+    const bool dead = a == static_cast<int>(phis::Articulation::deadNote);
+    articulationLabel_.setText(dead ? "Dead Note (C#0)" : "Normal (C0)", juce::dontSendNotification);
+    articulationLabel_.setColour(juce::Label::textColourId, dead ? juce::Colours::orange : juce::Colours::lightgrey);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -111,9 +127,9 @@ void PhisGuitarEditor::paint(juce::Graphics& g)
 void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
-    area.removeFromTop(32);                         // タイトル
+    articulationLabel_.setBounds(area.removeFromTop(32).removeFromRight(200).reduced(8, 0)); // タイトルの行の右端
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
-    keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 29.0f); // E2〜E6 の白鍵 29 個で幅いっぱい
+    keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい
 
     const int rowHeight = area.getHeight() / 4;
     const int w = area.getWidth() / kKnobsPerRow;

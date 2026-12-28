@@ -11,7 +11,7 @@
 #include <array>
 #include <memory>
 
-class PhisGuitarEditor final : public juce::AudioProcessorEditor {
+class PhisGuitarEditor final : public juce::AudioProcessorEditor, private juce::Timer {
 public:
     explicit PhisGuitarEditor(PhisGuitarProcessor&);
     ~PhisGuitarEditor() override = default;
@@ -28,6 +28,9 @@ private:
         // unique_ptr: 所有者が 1 人だけのポインタ。スコープを抜けると自動で delete される。
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
+
+    // 1 秒に 20 回、いまの奏法を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
+    void timerCallback() override;
 
     static constexpr int kKnobsPerRow = 6;
 
@@ -51,6 +54,8 @@ private:
     juce::ComboBox stringMode_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stringModeAttachment_;
 
+    juce::Label articulationLabel_; // いまの奏法（キースイッチは切り替えたままになるので、見て分かるように）
+    int shownArticulation_ = -1;
     juce::MidiKeyboardComponent keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)
