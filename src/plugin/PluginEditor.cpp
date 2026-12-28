@@ -91,43 +91,51 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     stringModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "stringMode", stringMode_);
 
-    articulationLabel_.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(articulationLabel_);
-    stringLabel_.setJustificationType(juce::Justification::centredLeft);
-    addAndMakeVisible(stringLabel_);
+    // キースイッチのボタン。2 行目は対応する鍵盤（Cubase の表記）
+    static constexpr std::array<const char*, kNumKeyswitches> keyswitchNames {
+        "Normal\nC0", "Dead Note\nC#0", "Slide\nD0", "Harmonic\nD#0", "Pinch\nE0",
+        "6th\nF0", "5th\nF#0", "4th\nG0", "3rd\nG#0", "2nd\nA0", "1st\nA#0", "Auto\nB0"
+    };
+    for (std::size_t i = 0; i < keyswitches_.size(); ++i) {
+        auto& b = keyswitches_[i];
+        b.setLookAndFeel(&smallButtonFont_);
+        b.setButtonText(keyswitchNames[i]);
+        // 標準の状態（Normal / Auto）は青、それ以外は橙で光らせる → 戻し忘れに気づきやすい
+        const bool isDefault = i == 0 || i == keyswitches_.size() - 1;
+        b.setColour(juce::TextButton::buttonOnColourId, isDefault ? juce::Colour(0xff2f7fa8) : juce::Colour(0xffd9822b));
+        // onClick に入れるのはラムダ式（その場で書く小さな関数）。[this, i] は中で使う変数を写し取る指定。
+        // 音の処理を直接呼ばず、画面の鍵盤を弾いたことにする → 音を作るスレッドへ安全に届く
+        b.onClick = [this, i] {
+            const int note = phis::Guitar::kKeyswitchFirst + static_cast<int>(i);
+            processor_.keyboardState.noteOn(1, note, 0.8f);
+            processor_.keyboardState.noteOff(1, note, 0.0f);
+        };
+        addAndMakeVisible(b);
+    }
+    articulationLabel_.setText("Articulation", juce::dontSendNotification);
+    stringLabel_.setText("String", juce::dontSendNotification);
+    for (auto* label : { &articulationLabel_, &stringLabel_ }) {
+        label->setFont(juce::Font(juce::FontOptions(13.0f)));
+        addAndMakeVisible(*label);
+    }
 
     // キースイッチ C0(24) 〜 ギターの最高音のあたり E5(88) を表示（Cubase の表記）
     keyboard_.setAvailableRange(phis::Guitar::kKeyswitchFirst, 88);
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
-    setSize(840, 720);
+    setSize(840, 782);
     timerCallback(); // 開いた瞬間から表示しておく
     startTimerHz(20);
 }
 
 void PhisGuitarEditor::timerCallback()
 {
-    const int s = processor_.currentString.load();
-    if (s != shownString_) {
-        shownString_ = s;
-        static constexpr std::array<const char*, 6> strings {
-            "6th String (F0)", "5th String (F#0)", "4th String (G0)", "3rd String (G#0)", "2nd String (A0)", "1st String (A#0)"
-        };
-        stringLabel_.setText(s < 0 ? "Auto String (B0)" : strings[static_cast<std::size_t>(s)], juce::dontSendNotification);
-        stringLabel_.setColour(juce::Label::textColourId, s < 0 ? juce::Colours::lightgrey : juce::Colours::orange);
-    }
-
-    const int a = processor_.currentArticulation.load();
-    if (a == shownArticulation_)
-        return;
-    shownArticulation_ = a;
-    // Articulation の並びと同じ順
-    static constexpr std::array<const char*, phis::Guitar::kNumArticulations> names {
-        "Normal (C0)", "Dead Note (C#0)", "Slide (D0)", "Harmonic (D#0)", "Pinch Harmonic (E0)"
-    };
-    articulationLabel_.setText(names[static_cast<std::size_t>(a)], juce::dontSendNotification);
-    articulationLabel_.setColour(juce::Label::textColourId, a == 0 ? juce::Colours::lightgrey : juce::Colours::orange);
+    const int articulation = processor_.currentArticulation.load();
+    const int string = processor_.currentString.load(); // -1 = 自動（最後のボタン）
+    const int stringButton = string < 0 ? kNumKeyswitches - 1 : phis::Guitar::kNumArticulations + string;
+    for (int i = 0; i < kNumKeyswitches; ++i)
+        keyswitches_[static_cast<std::size_t>(i)].setToggleState(i == articulation || i == stringButton, juce::dontSendNotification);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -142,11 +150,27 @@ void PhisGuitarEditor::paint(juce::Graphics& g)
 void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
-    auto title = area.removeFromTop(32);
-    articulationLabel_.setBounds(title.removeFromRight(200).reduced(8, 0)); // タイトルの行の右端に奏法、左端に弦
-    stringLabel_.setBounds(title.removeFromLeft(200).reduced(8, 0));
+    area.removeFromTop(32); // タイトル
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい
+
+    // 鍵盤のすぐ上: キースイッチのボタン。奏法 5 つと弦 7 つの間を少し空ける
+    auto switches = area.removeFromBottom(62).reduced(6, 0);
+    auto headings = switches.removeFromTop(18);
+    switches.removeFromBottom(6);
+    constexpr int gap = 16;
+    constexpr int articulationWidth = 88; // 奏法は名前が長いので広め、残りを弦の 7 つで分ける
+    constexpr int numArticulations = phis::Guitar::kNumArticulations;
+    const int stringWidth = (switches.getWidth() - gap - articulationWidth * numArticulations) / (kNumKeyswitches - numArticulations);
+    for (int i = 0; i < kNumKeyswitches; ++i) {
+        if (i == numArticulations) {
+            articulationLabel_.setBounds(headings.removeFromLeft(articulationWidth * i));
+            headings.removeFromLeft(gap);
+            stringLabel_.setBounds(headings);
+            switches.removeFromLeft(gap);
+        }
+        keyswitches_[static_cast<std::size_t>(i)].setBounds(switches.removeFromLeft(i < numArticulations ? articulationWidth : stringWidth).reduced(2, 0));
+    }
 
     const int rowHeight = area.getHeight() / 4;
     const int w = area.getWidth() / kKnobsPerRow;

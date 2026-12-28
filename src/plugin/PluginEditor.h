@@ -29,7 +29,7 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
-    // 1 秒に 20 回、いまの奏法を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
+    // 1 秒に 20 回、いまの奏法と弦を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
     void timerCallback() override;
 
     static constexpr int kKnobsPerRow = 6;
@@ -54,10 +54,16 @@ private:
     juce::ComboBox stringMode_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stringModeAttachment_;
 
-    juce::Label articulationLabel_; // いまの奏法（キースイッチは切り替えたままになるので、見て分かるように）
-    int shownArticulation_ = -1;
-    juce::Label stringLabel_; // キースイッチで指定した弦
-    int shownString_ = -2;
+    // キースイッチのボタン 12 個。並びは鍵盤と同じ C0, C#0, … B0（奏法 5 つ + 弦 6 本 + 自動）
+    // 選ばれているものが光る。押すと、その鍵盤を弾いたのと同じことになる
+    static constexpr int kNumKeyswitches = phis::Guitar::kKeyswitchLast - phis::Guitar::kKeyswitchFirst + 1;
+    // 標準のボタンは文字の大きさを高さから決めるので、2 行にするとはみ出す。文字の大きさだけを差し替える
+    struct SmallButtonFont : juce::LookAndFeel_V4 {
+        juce::Font getTextButtonFont(juce::TextButton&, int) override { return juce::Font(juce::FontOptions(13.0f)); }
+    };
+    SmallButtonFont smallButtonFont_; // ボタンより先に宣言する（メンバーは逆順に破棄されるので、ボタンより長生きする）
+    std::array<juce::TextButton, kNumKeyswitches> keyswitches_;
+    juce::Label articulationLabel_, stringLabel_; // ボタンの上の見出し
     juce::MidiKeyboardComponent keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)
