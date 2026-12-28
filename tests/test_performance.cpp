@@ -573,7 +573,8 @@ void testArm()
 
     // 標準の設定では、ホイールはこれまでどおりチョーキング（弾いた弦だけ）
     p.wheelIsArm = false;
-    p.arm = -0.5f; // つまみでも動く
+    p.armRangeSemitones = 8.0f;
+    p.arm = -0.5f; // つまみでも動く（半分で 3 弦が約 3.3 半音下がる）
     auto k = makeGuitar(p);
     k.noteOn(55, 0.8f);
     run(k, 0.3);
