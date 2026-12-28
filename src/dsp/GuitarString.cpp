@@ -766,9 +766,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     //   - 「一気に 0」の角が高域を作る。以前は「三角形から一瞬で離す」矩形に、別にインパルスを足して
     //     高域を補っていたが、それが鋭すぎる針（と、その反射）になっていた
     // pushSec = 0 は「ゆっくり押してから離す」（= きれいな三角形から離す、矩形の励振）。
-    const float position = std::clamp(p.pluckPosition * (1.0f + kPositionJitter * nextNoise(rng_)), 0.02f, 0.5f);
+    const float position = std::clamp(p.pluckPosition * (1.0f + p.jitter * kPositionJitter * nextNoise(rng_)), 0.02f, 0.5f);
     const auto M = std::max<std::size_t>(1, static_cast<std::size_t>(position * period + 0.5f));
-    const float pushSec = p.pushSec * (1.0f + kPushJitter * nextNoise(rng_)); // 毎回少しばらつく
+    const float pushSec = p.pushSec * (1.0f + p.jitter * kPushJitter * nextNoise(rng_)); // 毎回少しばらつく
     const auto push = static_cast<std::size_t>(std::max(0.0f, pushSec * fs));
     const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
     const std::size_t pre = push; // 押し始めから離すまで
@@ -786,7 +786,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         float lp1 = 0.0f, lp2 = 0.0f;
         std::uint32_t fixed = 0x2545F491u; // 毎回同じ波形になる種
         for (std::size_t k = 0; k < scrapeLen; ++k) {
-            const float noise = nextNoise(fixed) + kScrapeJitter * nextNoise(rng_);
+            const float noise = nextNoise(fixed) + p.jitter * kScrapeJitter * nextNoise(rng_);
             lp1 += a * (noise - lp1);
             lp2 += a * (lp1 - lp2);
             scrape_[k] = kWoundScrapeAmp * std::exp(-static_cast<float>(k) / (kWoundScrapeTau * fs)) * lp2;
@@ -926,7 +926,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
 
 void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckParams& p, std::uint32_t seed)
 {
-    rng_ = seed != 0 ? seed : 1;
+    rng_ = seed != 0 && p.jitter > 0.0f ? seed : 0x2545F491u; // ばらつき 0 なら、毎回まったく同じ励振にする
     released_ = false;
     touchActive_ = false;
     for (auto& pol : pol_)
@@ -934,7 +934,7 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
 
     // 縦と横の音程の差の大きさ（弾くたびに少しばらつく）。設計は setFret の中の designSupport
     contactMakeup_ = makeupBase_ = 1.0f;
-    supportScale_ = 1.0f + kSupportPluckJitter * nextNoise(rng_);
+    supportScale_ = 1.0f + p.jitter * kSupportPluckJitter * nextNoise(rng_);
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
 
@@ -959,7 +959,7 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     // 約 35° ± 0.6°（ベロシティ 0.8 のとき）。範囲は 3°〜83° に収める
     const float centerAngle = std::clamp(0.6f + kVelocityAngle * std::max(kVelocityRef - p.velocity, 0.0f), 0.05f, 1.45f);
     // 弱く弾くほど角度が寝て縦がわずかになり、同じ揺れでも割合が大きく変わるので、その分だけ揺れを小さくする
-    const float angle = centerAngle + kAngleJitter * std::cos(centerAngle) / std::cos(0.6f) * nextNoise(rng_);
+    const float angle = centerAngle + p.jitter * kAngleJitter * std::cos(centerAngle) / std::cos(0.6f) * nextNoise(rng_);
     // ピックアップは縦の振動をよく拾うので、角度がばらつくと音量まで変わる。
     // ばらつかせたいのは縦と横の割合（= 減衰のしかた）なので、ピックアップに届く大きさは中心の角度のときにそろえる
     // （巻弦の押弦は横の高域を削ってあるので、横は耳に届きにくい）

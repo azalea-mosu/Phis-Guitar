@@ -452,12 +452,12 @@ constexpr double kOpenPickScale[6]    = { 1.0, 0.7, 1.0, 1.0, 1.0, 1.0 }; // 開
 // 音量をそろえる倍率。表（LevelTable.h）をベロシティの方向に直線でつないで読む。
 // 弾く強さを変えると振動の大きさで音色（張力、フレットへの当たり、磁気のひずみ）まで変わるので、
 // 弦の振動には手を付けず、ピックアップから出た後の大きさだけを変える。
-float Guitar::evenLevel(int stringIndex, int fret, float velocity) const
+float Guitar::evenLevel(int kind, int stringIndex, int column, float velocity) const
 {
     if (!params_.evenLevels)
         return 1.0f;
-    const auto& table = kLevelTable[std::clamp(params_.controls.selector, 1, 5) - 1];
-    const auto at = [&](std::size_t v) { return 0.1f * static_cast<float>(table[v][stringIndex][std::clamp(fret, 0, kNumFrets)]); };
+    const auto& table = kLevelTable[kind][std::clamp(params_.controls.selector, 1, 5) - 1];
+    const auto at = [&](std::size_t v) { return 0.1f * static_cast<float>(table[v][stringIndex][std::clamp(column, 0, kNumFrets)]); };
     std::size_t hi = 1;
     while (hi + 1 < kLevelVelocities.size() && kLevelVelocities[hi] < velocity)
         ++hi;
@@ -880,6 +880,10 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.hardShelfDb = kHardShelfDb[si];
     p.hardShelfHz = kHardShelfHz[si];
     p.hardGain = kHardGain[si];
+    if (natural || articulation_ == Articulation::pinchHarmonic || articulation_ == Articulation::slide)
+        p.jitter = 0.0f; // 音量まで揺れてしまう奏法（スライドは、出発点の揺れが着いた後まで残る）
+    else if (dead)
+        p.jitter = 0.3f;
     if (fret > 0)
         p.level = std::pow(10.0f, (dead ? kDeadPluckLevelDb[si] : kFrettedPluckLevelDb[si]) / 20.0f);
 
@@ -921,7 +925,10 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     }
 
     auto& st = state_[si];
-    st.levelTarget = evenLevel(s, fret, velocity);
+    const bool pinch = articulation_ == Articulation::pinchHarmonic;
+    st.levelTarget = dead    ? evenLevel(1, s, fret, velocity)
+                   : natural ? evenLevel(2, s, midiNote - specs_[si].openNote - 12, velocity)
+                             : evenLevel(pinch ? 3 : 0, s, fret, velocity);
     if (!wasActive)
         st.level = st.levelTarget; // 鳴っていた弦なら、render の中で約 1ms かけて移る
     st.held[0] = midiNote; // 弾き直したら、それまで押さえていた音はこの弦から外れる

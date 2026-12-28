@@ -690,6 +690,35 @@ void testEvenLevel()
         check(high - low < 1.5, "all notes are equally loud");
         check(wobble <= 0.3, "repeating a note does not change its loudness");
     }
+
+    // 奏法を変えても、音ごとの音量はそろう（1 = ブラッシング、3 = ナチュラルハーモニクス、4 = ピッキングハーモニクス）
+    for (const int articulation : { 1, 3, 4 }) {
+        double low = 1e9, high = -1e9, wobble = 0.0;
+        for (int s = 0; s < 6; ++s) {
+            for (const int fret : { 0, 7, 12 }) {
+                phis::GuitarParams p;
+                auto g = makeGuitar(p);
+                g.noteOn(24 + articulation, 1.0f);
+                g.noteOn(29 + s, 1.0f);
+                const int note = open[s] + fret + (articulation == 3 ? 12 : 0); // 0・7・12 → 2・3・4 倍音
+                double l[2];
+                for (double& value : l) {
+                    std::vector<float> x;
+                    g.noteOn(note, 0.8f);
+                    run(g, 0.41, &x);
+                    g.noteOff(note);
+                    run(g, 0.5);
+                    value = loudness(x, 0);
+                }
+                wobble = std::max(wobble, std::abs(l[0] - l[1]));
+                low = std::min({ low, l[0], l[1] });
+                high = std::max({ high, l[0], l[1] });
+            }
+        }
+        std::printf("    articulation %d: %.2f dB between notes, %.2f dB between repeats\n", articulation, high - low, wobble);
+        check(high - low < 1.5, "all notes of the articulation are equally loud");
+        check(wobble <= 0.3, "repeating it does not change its loudness");
+    }
 }
 
 void testPeakLevel()

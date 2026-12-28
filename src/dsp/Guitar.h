@@ -253,7 +253,9 @@ private:
         float low = 0.0f, band = 0.0f;      // フィルタの状態
         std::uint32_t rng = 1;
     } squeak_;
-    float evenLevel(int stringIndex, int fret, float velocity) const;
+    // kind: 0 = 通常、1 = ブラッシング、2 = ナチュラルハーモニクス、3 = ピッキングハーモニクス
+    // column: フレット（ナチュラルハーモニクスだけは「開放弦より何半音高いか - 12」）
+    float evenLevel(int kind, int stringIndex, int column, float velocity) const;
     void moveHand(int fret, bool partOfChord, bool audible);
     void startSqueak(int stringIndex, float distanceM, float durationSec);
     void updateSqueak(float dt);
