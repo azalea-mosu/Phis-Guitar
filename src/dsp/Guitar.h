@@ -66,6 +66,8 @@ struct GuitarParams {
     float muteTouch = 0.6f;          // 0..1 左手の指が弦に触れる強さ（小さいほど節以外の倍音も残る。参照音源と聴き比べて 0.6）
     int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
 
+    bool evenLevels = true;          // 同じベロシティならどの弦・フレットも同じ音量にする（false は測定用: モデルそのままの音量）
+
     // ---- ノイズ ----
     // ハム: 電源（蛍光灯・アンプ・PC など）の磁界をコイルが拾う音。0 で無し、0.5 で実機の録音と同じくらい。
     float humLevel = 0.0f;           // 0..1
@@ -98,11 +100,11 @@ public:
     static constexpr int kKeyswitchFirst = 24;
     static constexpr int kKeyswitchLast = 35;
     static constexpr int kNumArticulations = 5;
-    // render() の出力 [V] を 0 dBFS = 4V の信号にする倍率（-12 dB）。プラグインの出口で掛ける。
-    // 最大の強さで弾いた単音のピークは、標準の設定で最大 +10.7 dBV
+    // render() の出力 [V] を 0 dBFS = 2.5V の信号にする倍率（-8 dB）。プラグインの出口で掛ける。
+    // 最大の強さで弾いた単音のピークは、標準の設定で最大 +6 dBV
     // （全ピックアップ・全弦・全フレット・全奏法、44.1〜96kHz で測定）→ どの音も -0.1 dBFS を超えない。
     // リミッターで抑えると弾いた瞬間の迫力がつぶれるので、波形の形を変えずに全体を下げている。
-    static constexpr float kOutputTrim = 0.25f;
+    static constexpr float kOutputTrim = 0.4f;
     static constexpr int kKeyswitchString6 = 29;    // F0
     static constexpr int kKeyswitchStringAuto = 35; // B0
 
@@ -144,6 +146,7 @@ private:
         bool harmonic = false;       // ナチュラルハーモニクス（鍵盤の音とフレットが対応しない）
         float slideFrom = 0.0f, slideTo = 0.0f;
         float slideTime = 0.0f, slideDuration = 0.0f; // 経過 / 全体 [秒]
+        float level = 1.0f, levelTarget = 1.0f; // 音量をそろえる倍率（弾いたときに決まる）
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
         std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
         float maxPickupRatio = 0.0f;                   // その中で一番ナット寄り（ネック）の値
@@ -250,10 +253,12 @@ private:
         float low = 0.0f, band = 0.0f;      // フィルタの状態
         std::uint32_t rng = 1;
     } squeak_;
+    float evenLevel(int stringIndex, int fret, float velocity) const;
     void moveHand(int fret, bool partOfChord, bool audible);
     void startSqueak(int stringIndex, float distanceM, float durationSec);
     void updateSqueak(float dt);
     float renderSqueak();
+    float levelSmooth_ = 0.02f;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;

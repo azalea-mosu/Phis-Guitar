@@ -29,6 +29,9 @@ endif()
 # ----------------------------------------------------------------------------
 # オフラインで WAV を書き出す確認用ツール
 # ----------------------------------------------------------------------------
+find_package(Threads REQUIRED)
+add_executable(phis_calibrate_levels tools/calibrate_levels.cpp) # 音量補正の表（src/dsp/LevelTable.h）を作る
+target_link_libraries(phis_calibrate_levels PRIVATE phis_dsp Threads::Threads)
 add_executable(phis_render tools/render_demo.cpp)
 target_link_libraries(phis_render PRIVATE phis_dsp)
 

@@ -186,7 +186,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
                 AudioParameterFloatAttributes().withLabel("dB")));
     }
 
-    // 出力は「ケーブルの先の電圧」で 0 dBFS = 4V（kOutputTrim の説明）。アンプシミュの入力に合わせて調整する
+    // 出力は「ケーブルの先の電圧」で 0 dBFS = 2.5V（kOutputTrim の説明）。アンプシミュの入力に合わせて調整する
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::output, 1 }, "Output",
         NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f,
@@ -307,11 +307,26 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     // MIDI イベントの位置（ブロック内のサンプル位置）で正確に発音させる。
     // イベントとイベントの間を区切ってレンダリングし、境目で MIDI を処理する。
     const int numSamples = buffer.getNumSamples();
+    const int keyswitchWindow = static_cast<int>(0.005 * getSampleRate()); // 5ms
+    const auto isKeyswitch = [](const juce::MidiMessage& m) {
+        return m.isNoteOn() && m.getNoteNumber() >= phis::Guitar::kKeyswitchFirst && m.getNoteNumber() <= phis::Guitar::kKeyswitchLast;
+    };
     int pos = 0;
     for (const auto metadata : midi) {
         const int eventPos = std::clamp(metadata.samplePosition, 0, numSamples);
         renderRange(buffer, pos, eventPos);
         pos = eventPos;
+        // キースイッチを音と同じ位置に置くと、ホストがどちらを先に渡すかは決まっていない。
+        // 音が先に来ると指定がまったく効かなかったので、すぐ後（5ms 以内）に届くキースイッチは先に反映する。
+        // （あとで同じキースイッチをもう一度処理しても、結果は変わらない）
+        if (metadata.getMessage().isNoteOn() && !isKeyswitch(metadata.getMessage()))
+            for (auto it = midi.findNextSamplePosition(metadata.samplePosition); it != midi.cend(); ++it) {
+                const auto next = *it;
+                if (next.samplePosition > metadata.samplePosition + keyswitchWindow)
+                    break;
+                if (isKeyswitch(next.getMessage()))
+                    handleMidi(next.getMessage());
+            }
         handleMidi(metadata.getMessage());
     }
     renderRange(buffer, pos, numSamples);

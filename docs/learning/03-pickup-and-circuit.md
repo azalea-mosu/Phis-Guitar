@@ -7,7 +7,7 @@
    GuitarString        Guitar::render              MagneticPickup        StratCircuit / LinearCircuit
 ```
 
-出力は「ケーブルの先の電圧」で、**0 dBFS = 4V** としている。はじめは 1V だったが、強い音の弾いた瞬間を実機に合わせて大きくした結果、最大の強さで 0 dBFS を 10dB 超えるようになった。リミッターで抑えると弾いた瞬間の形が変わるので、全体を一律に 12dB 下げた（`Guitar::kOutputTrim`）。
+出力は「ケーブルの先の電圧」で、**0 dBFS = 2.5V** としている。はじめは 1V だったが、強い音の弾いた瞬間を実機に合わせて大きくした結果、最大の強さで 0 dBFS を 10dB 超えるようになった。リミッターで抑えると弾いた瞬間の形が変わるので、全体を一律に下げた（`Guitar::kOutputTrim`）。
 
 ---
 

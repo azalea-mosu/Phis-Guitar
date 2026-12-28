@@ -12,6 +12,7 @@
 //  11. アーム: 弦ごとに違う量だけ下がり、離すと少し揺れて正確に元へ戻る
 //  12. 弦ノイズ: 手が大きく動いたときだけ鳴る。0 なら何も変わらない
 //  13. 出力の大きさ: 最大の強さで弾いても、単音のピークが -0.1 dBFS を超えない
+//  14. 音量: 同じベロシティならどの音も同じ音量。同じ音を弾き直しても 0.3dB 以上は揺れない
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -382,14 +383,16 @@ void testSlide()
     check(rmsDb(tail, 1.2, 1.5) < rmsDb(tail, 0.0, 0.05) - 30.0, "note off during a slide stops the string");
 
     // パワーコード（2 本）をまとめてスライド: 新しい弦を弾かずに、2 本とも動く
+    // 自動だと D3 (50) が 4 弦の開放になり、開放弦は滑らせられないので、弦を指定する（ch6 = 6 弦、ch5 = 5 弦）
+    p.stringMode = 1;
     auto d = makeGuitar(p);
     d.noteOn(26, 0.8f);
-    d.noteOn(43, 0.8f);
-    d.noteOn(50, 0.8f);
+    d.noteOn(43, 0.8f, 6);
+    d.noteOn(50, 0.8f, 5);
     run(d, 0.4);
     std::vector<float> chord;
-    d.noteOn(45, 0.8f);
-    d.noteOn(52, 0.8f);
+    d.noteOn(45, 0.8f, 6);
+    d.noteOn(52, 0.8f, 5);
     run(d, 1.0, &chord);
     check(toneAmp(chord, 0.5, 1.0, hz(45)) > 5.0 * toneAmp(chord, 0.5, 1.0, hz(43))
           && toneAmp(chord, 0.5, 1.0, hz(52)) > 5.0 * toneAmp(chord, 0.5, 1.0, hz(50)), "two strings slide together");
@@ -638,6 +641,57 @@ void testFingerNoise()
     check(lift < big && lift > -100.0, "lifting a finger is quieter");
 }
 
+// ラウドネス [dB]（K 特性をかけた 0.4 秒の平均。48kHz）
+double loudness(const std::vector<float>& x, std::size_t from)
+{
+    double z[4] {}, sum = 0.0;
+    const auto n = static_cast<std::size_t>(0.4 * 48000.0);
+    for (std::size_t i = from; i < from + n; ++i) {
+        const double in = x[i];
+        const double a = 1.53512485958697 * in + z[0];
+        z[0] = -2.69169618940638 * in + 1.69065929318241 * a + z[1];
+        z[1] = 1.19839281085285 * in - 0.73248077421585 * a;
+        const double b = a + z[2];
+        z[2] = -2.0 * a + 1.99004745483398 * b + z[3];
+        z[3] = a - 0.99007225036621 * b;
+        sum += b * b;
+    }
+    return 10.0 * std::log10(sum / static_cast<double>(n) + 1e-20);
+}
+
+void testEvenLevel()
+{
+    std::printf("even level\n");
+    const int open[6] = { 40, 45, 50, 55, 59, 64 };
+    for (const float velocity : { 0.5f, 0.75f, 1.0f }) {
+        double low = 1e9, high = -1e9, wobble = 0.0;
+        for (int s = 0; s < 6; ++s) {
+            for (const int fret : { 0, 3, 10 }) {
+                phis::GuitarParams p;
+                auto g = makeGuitar(p);
+                g.noteOn(29 + s, 1.0f);
+                double first = 1e9, last = -1e9;
+                for (int i = 0; i < 3; ++i) { // 同じ音を同じ強さで弾き直す
+                    std::vector<float> x;
+                    g.noteOn(open[s] + fret, velocity);
+                    run(g, 0.41, &x);
+                    g.noteOff(open[s] + fret);
+                    run(g, 0.5);
+                    const double l = loudness(x, 0);
+                    first = std::min(first, l);
+                    last = std::max(last, l);
+                }
+                wobble = std::max(wobble, last - first);
+                low = std::min(low, first);
+                high = std::max(high, last);
+            }
+        }
+        std::printf("    velocity %.2f: %.2f dB between notes, %.2f dB between repeats\n", static_cast<double>(velocity), high - low, wobble);
+        check(high - low < 1.5, "all notes are equally loud");
+        check(wobble <= 0.3, "repeating a note does not change its loudness");
+    }
+}
+
 void testPeakLevel()
 {
     std::printf("peak level at full velocity\n");
@@ -681,6 +735,7 @@ int main()
     testHarmonics();
     testStringKeyswitch();
     testArm();
+    testEvenLevel();
     testPeakLevel();
     testFingerNoise();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");

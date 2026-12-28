@@ -47,6 +47,14 @@ constexpr double kSupportMaxSplitHz = 1.5;
 constexpr double kSupportFloorHz = 0.27;
 constexpr double kSupportHzAt1k = 0.45;
 constexpr int kMaxSupportFitTaps = 40;
+// ---- 弾くたびのばらつき ----
+// 音量はベロシティだけで決まるべきなので、同じ音を同じベロシティで弾いたときの音量の揺れが 0.3dB を
+// 超えない範囲にとどめる（以前は角度 ±0.25、押す時間 ±25%、位置 ±4%、擦れは毎回別の波形で、最大 6dB 揺れていた）。
+// 揺れの大半は、プレーン弦では角度、巻弦では擦れのノイズが作っていた。
+constexpr float kAngleJitter = 0.01f;    // 弾く角度 [rad]
+constexpr float kPushJitter = 0.025f;    // ピックが弦を押す時間（割合）
+constexpr float kPositionJitter = 0.003f; // 弾く位置（割合）
+constexpr float kScrapeJitter = 0.02f;   // 擦れのノイズのうち、毎回変わる分（残りは毎回同じ波形）
 constexpr float kSupportPluckJitter = 0.2f;     // 弾くたびの大きさのばらつき（±）
 constexpr double kSupportFitMaxHz = 3000.0;     // 合わせる倍音の上限
 constexpr float kHorizontalT60Scale = 1.3f;
@@ -100,6 +108,11 @@ constexpr float kPalmMuteT60High = 0.04f;
 // 基音は 1.0〜2.9dB（中央値 約 2dB）、2 倍音より上は 3〜4dB 失っていて、弦による決まった差はなかった。
 constexpr double kDeadLossDb = 2.2;     // 基音
 constexpr double kDeadLossHighDb = 3.5; // 4kHz
+
+// フレットに当たったときの音量の埋め合わせで、音量を測る時定数 [秒]
+constexpr double kMakeupSec = 0.015;
+constexpr double kHeardHz = 1500.0;       // これより上を重めに数える（放送の音量規格の K 特性と同じ考え方。強さは測って決めた）
+constexpr float kHeardHighBoost = 1.5f;
 
 // 弾き直したとき、前の振動をどれだけ残すか
 constexpr float kRepluckRemain = 0.25f;
@@ -322,9 +335,14 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
         pol.supportY.allocate(maxPeriod);
         pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
     }
+    heard_.allocate(maxPeriod);
+    shadowHeard_.allocate(maxPeriod);
+    shadow_ = pol_[0]; // 複製先も同じ大きさで確保しておく（鳴っている最中に確保しないように）
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
     // めり込みは 1 サンプルごとに (1 - 硬さ) 倍になるので、サンプルレートが違っても同じ速さで戻るように換算する
     contactStiffness_ = static_cast<float>(1.0 - std::pow(1.0 - kContactStiffness, 44100.0 / sampleRate));
+    powerSmooth_ = static_cast<float>(1.0 - std::exp(-1.0 / (kMakeupSec * sampleRate)));
+    heardCoef_ = static_cast<float>(1.0 - std::exp(-2.0 * kPi * kHeardHz / sampleRate));
     contactLeak_ = static_cast<float>(std::exp(-2.0 * kPi * 5.0 / sampleRate)); // 5Hz 以下を逃がす積分
     history_.allocate(maxPeriod + 4);
     // 押す時間（最大 10ms）と擦れ（4τ = 12ms）の分も
@@ -343,11 +361,15 @@ void GuitarString::reset()
     for (auto& pol : pol_)
         pol.resetState();
     history_.clear();
+    heard_.clear();
     excitationPos_ = excitationLength_ = 0;
     muteTickPos_ = muteTickLength_ = 0;
     muteThumpPos_ = muteThumpLength_ = 0;
     thump_ = 0.0f;
     scrapeAmp_ = scrapeAmpTarget_ = scrapeLow_ = scrapeBand_ = 0.0f;
+    shadowOn_ = false;
+    contactMakeup_ = makeupBase_ = 1.0f;
+    power_ = shadowPower_ = heardLp_ = shadowLp_ = 0.0f;
     touchActive_ = false;
     for (auto& pol : pol_)
         pol.touchM = 0;
@@ -700,6 +722,7 @@ void GuitarString::updatePitch(bool immediate)
 
 void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediateLoss)
 {
+    shadowOn_ = false; // ループを設計し直すので、複製は次に当たったときに取り直す（音量の埋め合わせは保つ）
     frequency_ = frequencyHz;
     inharmonicity_ = inharmonicity;
     const double period = sampleRate_ / frequencyHz;
@@ -743,9 +766,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     //   - 「一気に 0」の角が高域を作る。以前は「三角形から一瞬で離す」矩形に、別にインパルスを足して
     //     高域を補っていたが、それが鋭すぎる針（と、その反射）になっていた
     // pushSec = 0 は「ゆっくり押してから離す」（= きれいな三角形から離す、矩形の励振）。
-    const float position = std::clamp(p.pluckPosition * (1.0f + 0.04f * nextNoise(rng_)), 0.02f, 0.5f);
+    const float position = std::clamp(p.pluckPosition * (1.0f + kPositionJitter * nextNoise(rng_)), 0.02f, 0.5f);
     const auto M = std::max<std::size_t>(1, static_cast<std::size_t>(position * period + 0.5f));
-    const float pushSec = p.pushSec * (1.0f + 0.25f * nextNoise(rng_)); // 毎回少しばらつく
+    const float pushSec = p.pushSec * (1.0f + kPushJitter * nextNoise(rng_)); // 毎回少しばらつく
     const auto push = static_cast<std::size_t>(std::max(0.0f, pushSec * fs));
     const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
     const std::size_t pre = push; // 押し始めから離すまで
@@ -761,8 +784,10 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         // 実機の擦れは 2〜8kHz なので、1 次ローパスを 2 回かけてから使う
         const float a = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * kWoundScrapeLpHz / fs);
         float lp1 = 0.0f, lp2 = 0.0f;
+        std::uint32_t fixed = 0x2545F491u; // 毎回同じ波形になる種
         for (std::size_t k = 0; k < scrapeLen; ++k) {
-            lp1 += a * (nextNoise(rng_) - lp1);
+            const float noise = nextNoise(fixed) + kScrapeJitter * nextNoise(rng_);
+            lp1 += a * (noise - lp1);
             lp2 += a * (lp1 - lp2);
             scrape_[k] = kWoundScrapeAmp * std::exp(-static_cast<float>(k) / (kWoundScrapeTau * fs)) * lp2;
         }
@@ -908,6 +933,7 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
         pol.touchM = 0;
 
     // 縦と横の音程の差の大きさ（弾くたびに少しばらつく）。設計は setFret の中の designSupport
+    contactMakeup_ = makeupBase_ = 1.0f;
     supportScale_ = 1.0f + kSupportPluckJitter * nextNoise(rng_);
     pol_[0].t60Scale = 1.0f;
     pol_[1].t60Scale = kHorizontalT60Scale;
@@ -930,11 +956,18 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
     controlCounter_ = kControlInterval;
 
     // ピックが弦を押す角度で、縦と横への振り分けが決まる（毎回少しばらつく）
-    // 約 35° ± 14°（ベロシティ 0.8 のとき）。範囲は 3°〜83° に収める
-    const float angle = std::clamp(0.6f + kVelocityAngle * std::max(kVelocityRef - p.velocity, 0.0f), 0.05f, 1.45f)
-        + 0.25f * nextNoise(rng_);
-    polGain_[0] = std::cos(angle);
-    polGain_[1] = std::sin(angle);
+    // 約 35° ± 0.6°（ベロシティ 0.8 のとき）。範囲は 3°〜83° に収める
+    const float centerAngle = std::clamp(0.6f + kVelocityAngle * std::max(kVelocityRef - p.velocity, 0.0f), 0.05f, 1.45f);
+    // 弱く弾くほど角度が寝て縦がわずかになり、同じ揺れでも割合が大きく変わるので、その分だけ揺れを小さくする
+    const float angle = centerAngle + kAngleJitter * std::cos(centerAngle) / std::cos(0.6f) * nextNoise(rng_);
+    // ピックアップは縦の振動をよく拾うので、角度がばらつくと音量まで変わる。
+    // ばらつかせたいのは縦と横の割合（= 減衰のしかた）なので、ピックアップに届く大きさは中心の角度のときにそろえる
+    // （巻弦の押弦は横の高域を削ってあるので、横は耳に届きにくい）
+    const float side = pickupWeight_[1] * (fretted_.horizontalLpHz > 0.0f ? 0.7f : 1.0f);
+    const auto heard = [this, side](float a) { return std::hypot(pickupWeight_[0] * std::cos(a), side * std::sin(a)); };
+    const float even = heard(centerAngle) / heard(angle);
+    polGain_[0] = even * std::cos(angle);
+    polGain_[1] = even * std::sin(angle);
     horizontalLpCoef_ = fretted_.horizontalLpHz > 0.0f
         ? 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * fretted_.horizontalLpHz / static_cast<float>(sampleRate_))
         : 1.0f;
@@ -1156,6 +1189,8 @@ void GuitarString::applyFretContacts()
         const float vx = dl.readCubic(far) - dl.readCubic(d);
         float y = contactLeak_ * c.y + vx;
         if (y < -c.gap) {
+            if (!shadowOn_)
+                startShadow();
             const float delta = contactStiffness_ * (-c.gap - y);
             dl.addAt(far, delta);
             dl.addAt(d, -delta);
@@ -1163,6 +1198,27 @@ void GuitarString::applyFretContacts()
         }
         c.y = y;
     }
+}
+
+void GuitarString::startShadow()
+{
+    shadow_ = pol_[0]; // 遅延線は同じ大きさで確保済みなので、ここでメモリ確保は起きない
+    shadowHeard_ = heard_;
+    shadowPower_ = power_;
+    shadowLp_ = heardLp_;
+    makeupBase_ = contactMakeup_;
+    shadowOn_ = true;
+}
+
+void GuitarString::followShadow()
+{
+    const auto& p = pol_[0];
+    shadow_.loopDelay = p.loopDelay;
+    shadow_.loopDelayStep = p.loopDelayStep;
+    shadow_.lossTarget = p.lossTarget;
+    shadow_.coefSmooth = p.coefSmooth;
+    shadow_.touchM = p.touchM;
+    shadow_.touchG = p.touchG;
 }
 
 void GuitarString::setTensionModulation(float coefficient)
@@ -1180,6 +1236,8 @@ float GuitarString::process()
     if (--controlCounter_ <= 0) {
         updatePitch(false);
         controlCounter_ = kControlInterval;
+        if (shadowOn_)
+            followShadow();
     }
 
     float input = 0.0f;
@@ -1207,12 +1265,37 @@ float GuitarString::process()
 
     const float v = pol_[0].process(input * polGain_[0] + tick + bridge);
     lastVertical_ = v;
+    const float quiet = shadowOn_ ? shadow_.process(input * polGain_[0] + tick + bridge) : v; // 当たらなかった場合の縦
     if (numContacts_ > 0)
         applyFretContacts();
     // 横に入る励振は、押弦のときローパスに通す（上の configureLoss の「遅い成分」の説明）
     horizontalLpState_ += horizontalLpCoef_ * (input * polGain_[1] - horizontalLpState_);
     const float h = pol_[1].process(horizontalLpState_);
-    const float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
+    float out = pickupWeight_[0] * v + pickupWeight_[1] * h;
+    // ピックアップの位置で拾う音 = 2 つの時刻の差（Guitar::setFretGeometry の櫛形フィルタと同じ）
+    // 2 つのピックアップは真ん中の時刻をそろえて足す（Guitar::render と同じ）
+    const float half0 = 0.5f * listenRatio_[0] * currentPeriod_, half1 = 0.5f * listenRatio_[1] * currentPeriod_;
+    const float middle = std::max(half0, half1) + 1.0f;
+    const auto pick = [&](const DelayLine& line) {
+        const auto at = [&](float delay) { return line.readInt(static_cast<std::size_t>(delay + 0.5f)); };
+        return at(middle - half0) - at(middle + half0) + at(middle - half1) - at(middle + half1);
+    };
+    heard_.write(out);
+    const float heard = pick(heard_);
+    heardLp_ += heardCoef_ * (heard - heardLp_);
+    const float weighted = heard + kHeardHighBoost * (heard - heardLp_);
+    power_ += powerSmooth_ * (weighted * weighted - power_);
+    if (shadowOn_) {
+        const float s = pickupWeight_[0] * quiet + pickupWeight_[1] * h;
+        shadowHeard_.write(s);
+        const float e = pick(shadowHeard_);
+        shadowLp_ += heardCoef_ * (e - shadowLp_);
+        const float w = e + kHeardHighBoost * (e - shadowLp_);
+        shadowPower_ += powerSmooth_ * (w * w - shadowPower_);
+        constexpr float floor = 1.0e-9f; // 消えかけの小さな値どうしの比で暴れないように
+        contactMakeup_ = std::clamp(makeupBase_ * std::sqrt((shadowPower_ + floor) / (power_ + floor)), 0.5f, 4.0f);
+    }
+    out *= contactMakeup_;
     history_.write(out);
 
     if (touchActive_ && --touchRemaining_ <= 0) {

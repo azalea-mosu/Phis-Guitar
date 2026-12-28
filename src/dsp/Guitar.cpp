@@ -1,4 +1,5 @@
 #include "Guitar.h"
+#include "LevelTable.h"
 
 #include <algorithm>
 #include <cmath>
@@ -342,6 +343,7 @@ void Guitar::prepare(double sampleRate)
         bridgeImpedance_[static_cast<std::size_t>(s)] = static_cast<float>(
             (spec.tensionN / midiToHz(spec.openNote)) / (low.tensionN / midiToHz(low.openNote)));
     }
+    levelSmooth_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.001 * sampleRate)));
     bridgeForce_.fill(0.0f);
     bridgeImpedanceSum_ = 0.0f;
     for (const float z : bridgeImpedance_)
@@ -447,6 +449,22 @@ void Guitar::muteString(int stringIndex, int fret)
 constexpr double kFrettedPickScale[6] = { 1.0, 0.5, 0.7, 1.0, 1.0, 1.0 };
 constexpr double kOpenPickScale[6]    = { 1.0, 0.7, 1.0, 1.0, 1.0, 1.0 }; // 開放は 0.5 だと少し明るすぎた
 
+// 音量をそろえる倍率。表（LevelTable.h）をベロシティの方向に直線でつないで読む。
+// 弾く強さを変えると振動の大きさで音色（張力、フレットへの当たり、磁気のひずみ）まで変わるので、
+// 弦の振動には手を付けず、ピックアップから出た後の大きさだけを変える。
+float Guitar::evenLevel(int stringIndex, int fret, float velocity) const
+{
+    if (!params_.evenLevels)
+        return 1.0f;
+    const auto& table = kLevelTable[std::clamp(params_.controls.selector, 1, 5) - 1];
+    const auto at = [&](std::size_t v) { return 0.1f * static_cast<float>(table[v][stringIndex][std::clamp(fret, 0, kNumFrets)]); };
+    std::size_t hi = 1;
+    while (hi + 1 < kLevelVelocities.size() && kLevelVelocities[hi] < velocity)
+        ++hi;
+    const float x = std::clamp((velocity - kLevelVelocities[hi - 1]) / (kLevelVelocities[hi] - kLevelVelocities[hi - 1]), 0.0f, 1.0f);
+    return std::pow(10.0f, (at(hi - 1) + x * (at(hi) - at(hi - 1))) / 20.0f);
+}
+
 float Guitar::pickPositionFor(int stringIndex, int fret) const
 {
     // Pick Position つまみ = 1 弦を弾く位置（ブリッジからの距離 / スケール長）。
@@ -493,6 +511,11 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
         state_[si].pickupRatio[k] = static_cast<float>(kPickupDistanceMm[si][k] / vibratingLength);
         state_[si].maxPickupRatio = std::max(state_[si].maxPickupRatio, state_[si].pickupRatio[k]);
     }
+
+    // 音量の埋め合わせは、いま鳴らしているピックアップで聞こえる音量で比べる
+    static constexpr std::size_t kListen[5][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 2 }, { 2, 2 } };
+    const auto& listen = kListen[std::clamp(params_.controls.selector, 1, 5) - 1];
+    strings_[si].setListenRatio(state_[si].pickupRatio[listen[0]], state_[si].pickupRatio[listen[1]]);
 
     // ---- フレットへの当たり ----
     // Fret Buzz つまみ（0 = 当たらない、標準 0.65）で隙間を狭める（弦高を下げたのと同じ）
@@ -898,6 +921,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     }
 
     auto& st = state_[si];
+    st.levelTarget = evenLevel(s, fret, velocity);
+    if (!wasActive)
+        st.level = st.levelTarget; // 鳴っていた弦なら、render の中で約 1ms かけて移る
     st.held[0] = midiNote; // 弾き直したら、それまで押さえていた音はこの弦から外れる
     st.numHeld = 1;
     st.channel = std::clamp(channel, 1, 16);
@@ -997,6 +1023,7 @@ void Guitar::wakeOpenString(int stringIndex)
     strings_[si].setDead(false);
     strings_[si].wakeFree(midiToHz(specs_[si].openNote), inharmonicityFor(stringIndex, 0));
     setFretGeometry(stringIndex, 0);
+    state_[si].level = state_[si].levelTarget = 1.0f; // 共鳴はモデルそのままの大きさ
     for (auto& sensor : sensors_[si])
         sensor.reset();
 }
@@ -1204,6 +1231,7 @@ void Guitar::render(float* out, int numSamples)
             // ブリッジに来た波 v_in = -(反転して出ていく波 - ブリッジが足した分)。
             // 弦がブリッジを押す力 = Z·(2·v_in - v_b)（v_b の分は下でまとめて引く）
             bridgeForce_[s] = -2.0f * bridgeImpedance_[s] * (str.bridgeWave() - (bridgeInvMass_ > 0.0f ? vb : 0.0f));
+            state_[s].level += levelSmooth_ * (state_[s].levelTarget - state_[s].level);
             const float period = str.currentPeriod();
             // ブリッジから x の点の振動 = 「x まで往復する時間 τ」だけ離れた 2 つの波の差。
             // 単純に y[n] - y[n-τ] とすると、ピックアップごとに τ/2 ずつ時間がずれてしまう。
@@ -1268,7 +1296,7 @@ void Guitar::render(float* out, int numSamples)
             for (std::size_t k = 0; k < kNumPickups; ++k) {
                 const float half = 0.5f * state_[s].pickupRatio[k] * period;
                 const float velocity = str.tap(center - half) - str.tap(center + half) + str.directVelocity() + buzz;
-                emf[k] += sensorGain_[s][k] * sensors_[s][k].process(velocity, magnetic_);
+                emf[k] += state_[s].level * sensorGain_[s][k] * sensors_[s][k].process(velocity, magnetic_);
             }
         }
         for (float& e : emf)

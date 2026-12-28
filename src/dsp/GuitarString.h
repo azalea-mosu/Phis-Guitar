@@ -117,6 +117,7 @@ public:
     // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。
     //   beta: ブリッジからの距離 / 振動する長さ（0..1）、gap: 隙間 [ループの波を積分した単位]
     // 弦がフレットより下へ沈もうとしたら、その点で弦を止める（跳ね返らない衝突なので必ずエネルギーが減る）。
+    void setListenRatio(float a, float b) { listenRatio_[0] = a; listenRatio_[1] = b; } // 鳴らしているピックアップの位置（音量の埋め合わせに使う）
     static constexpr int kMaxFretContacts = 8;
     void setFretContacts(const float* beta, const float* gap, int count);
     void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
@@ -247,6 +248,20 @@ private:
 
     double sampleRate_ = 48000.0;
     std::array<Polarization, 2> pol_; // [0] = 縦, [1] = 横
+    // ---- フレットに当たったときの音量の埋め合わせ ----
+    // 当たると音色が変わるだけでなく、音量まで最大 8dB 下がる音があり、しかもどの音で起きるかがまだらだった
+    // （ベロシティを 0.02 上げると 5dB 小さくなる、など）。音量はベロシティで決めたいので、
+    // 最初に当たった瞬間に縦のループを複製して「当たらなかった弦」も計算し、音量だけをそれに合わせる。
+    Polarization shadow_;
+    DelayLine heard_, shadowHeard_; // 埋め合わせる前の出力の履歴（ピックアップの位置で拾う音を作るため）
+    float listenRatio_[2] { 0.25f, 0.25f }; // 音量を比べる位置（ブリッジからの距離 / 振動する長さ）。2 つ使うセレクターもある
+    bool shadowOn_ = false;
+    float heardLp_ = 0.0f, shadowLp_ = 0.0f, heardCoef_ = 0.3f; // 高域を重めに数える（耳の感度に近づける）
+    float powerSmooth_ = 0.001f;
+    float power_ = 0.0f, shadowPower_ = 0.0f; // 音量（2 乗平均）
+    float contactMakeup_ = 1.0f, makeupBase_ = 1.0f;
+    void startShadow();
+    void followShadow(); // 複製したループに、音程と損失の変化を写す
     float polGain_[2] { 1.0f, 0.0f }; // 励振の振り分け
     float pickupWeight_[2] { 1.0f, kHorizontalPickupWeight }; // ピックアップの感度（磁石へ向かう縦方向が主）
 

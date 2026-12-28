@@ -228,7 +228,7 @@ int main(int argc, char** argv)
     }
     guitar.render(out.data() + pos, static_cast<int>(totalSamples - pos));
 
-    // プラグインと同じ大きさにする（0 dBFS = 4V）
+    // プラグインと同じ大きさにする（0 dBFS = 2.5V）
     for (float& x : out)
         x *= phis::Guitar::kOutputTrim;
     float peak = 0.0f;
