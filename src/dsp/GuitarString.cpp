@@ -694,6 +694,8 @@ void GuitarString::updatePitch(bool immediate)
         }
     }
     currentPeriod_ = static_cast<float>(fs / (frequency_ * currentRatio_));
+    if (touchActive_ && pitchOffsetCents_ != 0.0f)
+        placeTouch(); // 触れている間に音程が動いたら、節に合わせ直す
 }
 
 void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediateLoss)
@@ -1010,7 +1012,9 @@ void GuitarString::placeTouch()
     // 遅延線の中の 1 点を書き換える方法と違い、フィルタの遅れがどこにあっても、
     // ブリッジ近く（手のひら）にもナット近く（フレットの指）にも触れられる。
     const double nearEnd = std::min(touchFromBridge_, 1.0f - touchFromBridge_);
-    const auto M = static_cast<std::size_t>(nearEnd * sampleRate_ / frequency_ + 0.5);
+    // 節は「弦の長さの何割」で決まるので、アームやベンドで周期が変われば、往復の時間も同じ割合で変わる
+    const double ratio = pitchOffsetCents_ == 0.0f ? 1.0 : std::exp2(pitchOffsetCents_ / 1200.0);
+    const auto M = static_cast<std::size_t>(nearEnd * sampleRate_ / (frequency_ * ratio) + 0.5);
     for (auto& pol : pol_) {
         // loopDelay はまだ押さえていた短い長さから開放弦へ伸びている途中なので、バッファの大きさで制限する
         pol.touchM = std::clamp<std::size_t>(M, 1, pol.delay.capacity() - 1);

@@ -9,6 +9,7 @@
 //   8. スライド: 弾き直さず同じ弦で、半音ずつ動いて目的の音に着く。離すと戻る。2 本まとめても動く
 //   9. ハーモニクス: 狙った倍音だけが残り、指定した高さで鳴る。無い音は人工ハーモニクス。ピッキングは高い倍音が勝つ
 //  10. 弦のキースイッチ: 指定した弦で鳴る。出せない音は自動、和音の残りは別の弦
+//  11. アーム: 弦ごとに違う量だけ下がり、離すと少し揺れて正確に元へ戻る
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -499,6 +500,86 @@ void testStringKeyswitch()
     check(h.stringOfLastNote() == 0, "harmonic on the selected string");
 }
 
+void testArm()
+{
+    std::printf("tremolo arm\n");
+    phis::GuitarParams p;
+    p.pitchGlide = 0.0f;
+    p.wheelIsArm = true;
+    auto g = makeGuitar(p);
+    for (const int n : { 40, 45, 50, 55, 59, 64 })
+        g.noteOn(n, 0.7f);
+    run(g, 0.2);
+    g.pitchBend(1, -1.0f); // いっぱいまで押し下げる
+    run(g, 0.3);
+    double c[6];
+    for (int s = 0; s < 6; ++s)
+        c[s] = cents(g.stringPitchRatio(s));
+    std::printf("    full dive: %.0f %.0f %.0f %.0f %.0f %.0f cent (6th..1st)\n", c[0], c[1], c[2], c[3], c[4], c[5]);
+    check(std::abs(c[3] + 400.0) < 5.0, "3rd string drops by Arm Range");
+    check(c[0] < c[3] && c[3] < c[4] && c[4] < c[5] && c[5] < -50.0, "stiffer strings drop more, all go down");
+
+    // 離すと行き過ぎてから戻り（フラッター）、最後はぴったり元の音程になる
+    g.pitchBend(1, 0.0f);
+    double highest = -1e9;
+    for (int i = 0; i < 100; ++i) {
+        run(g, 0.002);
+        highest = std::max(highest, cents(g.stringPitchRatio(3)));
+    }
+    std::printf("    released: overshoots to %+.0f cent\n", highest);
+    check(highest > 10.0 && highest < 150.0, "bridge flutters when released");
+    run(g, 1.0);
+    check(std::abs(cents(g.stringPitchRatio(3))) < 0.5 && std::abs(cents(g.stringPitchRatio(0))) < 0.5, "returns exactly in tune");
+
+    g.pitchBend(1, 1.0f);
+    run(g, 0.3);
+    check(std::abs(cents(g.stringPitchRatio(3)) - 150.0) < 5.0, "pulling up raises the pitch");
+
+    // 一番深い設定で上下させても、音が壊れない
+    p.armRangeSemitones = 8.0f;
+    auto d = makeGuitar(p);
+    std::vector<float> x;
+    d.noteOn(40, 1.0f);
+    d.noteOn(86, 1.0f);
+    for (int i = 0; i < 12; ++i) {
+        d.pitchBend(1, i % 2 == 0 ? -1.0f : 1.0f);
+        run(d, 0.15, &x);
+    }
+    float peak = 0.0f;
+    bool finite = true;
+    for (const float v : x) {
+        finite = finite && std::isfinite(v);
+        peak = std::max(peak, std::abs(v));
+    }
+    check(finite && peak < 4.0f, "deepest dives stay stable");
+
+    // アームを下げたまま弾いたハーモニクスも鳴る（節の位置が音程と一緒に動く）
+    p.armRangeSemitones = 4.0f;
+    p.controls.selector = 1;
+    double level[2] {};
+    for (const int dipped : { 0, 1 }) {
+        auto h = makeGuitar(p);
+        h.pitchBend(1, dipped ? -0.6f : 0.0f);
+        run(h, 0.3);
+        h.noteOn(27, 0.8f); // ナチュラル
+        h.noteOn(32, 0.8f); // 3 弦
+        h.noteOn(79, 0.8f); // 5F
+        std::vector<float> y;
+        run(h, 0.8, &y);
+        level[dipped] = rmsDb(y, 0.2, 0.7);
+    }
+    std::printf("    harmonic: %.1f dB, with the arm down %.1f dB\n", level[0], level[1]);
+    check(level[1] > level[0] - 6.0, "harmonics ring with the arm down");
+
+    // 標準の設定では、ホイールはこれまでどおりチョーキング（弾いた弦だけ）
+    p.wheelIsArm = false;
+    p.arm = -0.5f; // つまみでも動く
+    auto k = makeGuitar(p);
+    k.noteOn(55, 0.8f);
+    run(k, 0.3);
+    check(cents(k.stringPitchRatio(3)) < -300.0, "Arm knob works without the wheel");
+}
+
 int main()
 {
     testTensionGlide();
@@ -512,6 +593,7 @@ int main()
     testSlide();
     testHarmonics();
     testStringKeyswitch();
+    testArm();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

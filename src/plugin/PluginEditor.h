@@ -35,7 +35,7 @@ private:
     static constexpr int kKnobsPerRow = 6;
 
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 18> knobs_;
+    std::array<Knob, 20> knobs_;
     std::array<Knob, 10> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + ハム
 
     // ハムの周波数（50 / 60Hz）
@@ -51,6 +51,8 @@ private:
     // 演奏: オン / オフはトグルボタン、弦の選び方はドロップダウン
     juce::ToggleButton legatoButton_ { "Auto Legato" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> legatoAttachment_;
+    juce::ComboBox wheelMode_; // ピッチベンドホイールの使い道（チョーキング / アーム）
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wheelModeAttachment_;
     juce::ComboBox stringMode_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stringModeAttachment_;
 

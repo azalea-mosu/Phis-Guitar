@@ -93,6 +93,9 @@ private:
     std::atomic<float>* vibratoRateParam_ = nullptr;
     std::atomic<float>* bendRangeParam_ = nullptr;
     std::atomic<float>* legatoParam_ = nullptr;
+    std::atomic<float>* armParam_ = nullptr;
+    std::atomic<float>* armRangeParam_ = nullptr;
+    std::atomic<float>* wheelModeParam_ = nullptr;
     std::atomic<float>* stringModeParam_ = nullptr;
     std::atomic<float>* fretBuzzParam_ = nullptr;
     std::atomic<float>* sympatheticParam_ = nullptr;

@@ -23,6 +23,9 @@ constexpr const char* vibratoDepth = "vibratoDepth";
 constexpr const char* vibratoRate = "vibratoRate";
 constexpr const char* bendRange = "bendRange";
 constexpr const char* legato = "legato";
+constexpr const char* arm = "arm";
+constexpr const char* armRange = "armRange";
+constexpr const char* wheelMode = "wheelMode";
 constexpr const char* stringMode = "stringMode";
 constexpr const char* fretBuzz = "fretBuzz";
 constexpr const char* sympathetic = "sympathetic";
@@ -55,6 +58,9 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     vibratoRateParam_ = apvts.getRawParameterValue(ids::vibratoRate);
     bendRangeParam_ = apvts.getRawParameterValue(ids::bendRange);
     legatoParam_ = apvts.getRawParameterValue(ids::legato);
+    armParam_ = apvts.getRawParameterValue(ids::arm);
+    armRangeParam_ = apvts.getRawParameterValue(ids::armRange);
+    wheelModeParam_ = apvts.getRawParameterValue(ids::wheelMode);
     stringModeParam_ = apvts.getRawParameterValue(ids::stringMode);
     fretBuzzParam_ = apvts.getRawParameterValue(ids::fretBuzz);
     sympatheticParam_ = apvts.getRawParameterValue(ids::sympathetic);
@@ -133,6 +139,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::bendRange, 1 }, "Bend Range",
         NormalisableRange<float>(1.0f, 12.0f, 1.0f), 2.0f, AudioParameterFloatAttributes().withLabel("st")));
+    // アーム: 0 = 触れていない、-1 = いっぱいまで押し下げる、+1 = 引き上げる
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::arm, 1 }, "Arm", NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::armRange, 1 }, "Arm Range",
+        NormalisableRange<float>(1.0f, 8.0f, 0.1f), 4.0f, AudioParameterFloatAttributes().withLabel("st")));
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::wheelMode, 1 }, "Pitch Wheel", StringArray { "Wheel: Bend", "Wheel: Arm" }, 0));
     // AudioParameterBool: オン / オフのパラメータ
     layout.add(std::make_unique<AudioParameterBool>(ParameterID { ids::legato, 1 }, "Auto Legato", true));
     layout.add(std::make_unique<AudioParameterChoice>(
@@ -200,7 +214,7 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
 {
     // MIDI の割り当て:
     //   ノート         → 弦とフレット（チャンネルはベンドの適用先 / 弦指定モードで使う）
-    //   ピッチベンド   → チョーキング（チャンネルごと）
+    //   ピッチベンド   → チョーキング（チャンネルごと）。Pitch Wheel を Arm にするとアーム（全弦）
     //   CC1  (モジュレーション) → ビブラートの深さ
     //   CC64 (サステインペダル) → レットリング
     //   C0〜B0 のノート → キースイッチ（奏法と弦の切り替え。phis::Guitar::noteOn の中で判断する）
@@ -267,6 +281,9 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.vibratoDepthCents = vibratoDepthParam_->load();
     params.vibratoRateHz = vibratoRateParam_->load();
     params.bendRangeSemitones = bendRangeParam_->load();
+    params.arm = armParam_->load();
+    params.armRangeSemitones = armRangeParam_->load();
+    params.wheelIsArm = wheelModeParam_->load() > 0.5f;
     params.autoLegato = legatoParam_->load() > 0.5f;
     params.stringMode = static_cast<int>(stringModeParam_->load());
     params.fretBuzz = fretBuzzParam_->load();

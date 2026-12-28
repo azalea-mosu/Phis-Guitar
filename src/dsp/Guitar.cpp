@@ -206,6 +206,17 @@ constexpr float kScrapeGainWound = 0.005f;  // 1 m/s のとき
 constexpr float kScrapeGainPlain = 0.0015f;
 constexpr float kScrapePlainHz = 3000.0f;
 
+// ---- トレモロアーム ----
+// 引き上げられる量（3 弦で何半音か）。ブリッジ後ろのすき間で決まるので、押し下げる側よりずっと狭い
+constexpr float kArmUpSemitones = 1.5f;
+// 弦がゆるみきる手前で止める（張力の下限、標準の何倍か）。音程では約 18 半音下
+constexpr float kArmMinTension = 0.12f;
+// ブリッジの動き: 手で持っている間は素早くついていき、離すとバネと弦の張力でふらふら揺れながら戻る（フラッター）。
+// 揺れの速さと収まり方は仮の値（実機の録音はまだ無い）
+constexpr float kArmHeldHz = 25.0f;
+constexpr float kArmFreeHz = 12.0f;
+constexpr float kArmFreeDamping = 0.45f; // 1 = 揺れずに戻る、小さいほど長く揺れる
+
 // 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
 constexpr double kChordWindowSec = 0.040;
 // ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
@@ -298,9 +309,14 @@ void Guitar::prepare(double sampleRate)
         // よって弦ごとの係数は  E·A / (T·c²)。6 弦で 1 になるよう正規化する。
         const double area = kPi * d * d / 4.0;
         const double c = 2.0 * kScaleLengthM * midiToHz(spec.openNote);
+        // アームで弦の長さが変わったときの張力の変わりやすさ:  ΔT/T = (E·A/T) × 伸び
+        armStiffness_[si] = static_cast<float>(d * d / spec.tensionN);
         tensionFactor_[si] = kSteelYoungModulus * area / (spec.tensionN * c * c)
                            * std::pow(static_cast<double>(kDisplacementScale[si]), static_cast<double>(kTensionDisplacementPower));
     }
+    const float third = armStiffness_[3];
+    for (auto& a : armStiffness_)
+        a /= third;
     const double lowE = tensionFactor_[0];
     for (auto& f : tensionFactor_)
         f /= lowE;
@@ -319,12 +335,13 @@ void Guitar::prepare(double sampleRate)
     bridgeVelocity_ = 0.0f;
 
     for (std::size_t i = 0; i < strings_.size(); ++i) {
-        strings_[i].prepare(sampleRate, 30.0f); // ドロップチューニングも見越して余裕を持たせる
+        strings_[i].prepare(sampleRate, 25.0f); // アームで 6 弦開放をいっぱいまで下げても（約 29Hz）収まるように
         strings_[i].setSupportProfile(static_cast<int>(i)); // 弦ごとの支え方（実測）
     }
     for (auto& st : state_)
         st = StringState {};
     channelBend_.fill(0.0f);
+    armWheel_ = armPosition_ = armVelocity_ = 0.0f;
     clock_ = 0;
     lastNoteOnClock_ = 0;
     controlCounter_ = 0;
@@ -333,6 +350,10 @@ void Guitar::prepare(double sampleRate)
 
 void Guitar::setParams(const GuitarParams& params)
 {
+    if (params.wheelIsArm != params_.wheelIsArm) { // 使い道を切り替えたら、前の使い道に残った分は戻す
+        channelBend_.fill(0.0f);
+        armWheel_ = 0.0f;
+    }
     params_ = params;
     magnetic_.heightMm = params_.pickupHeightMm;
     circuit_.setControls(params_.controls);
@@ -907,7 +928,9 @@ void Guitar::noteOff(int midiNote, int channel)
 
 void Guitar::pitchBend(int channel, float value)
 {
-    if (channel >= 1 && channel <= 16)
+    if (params_.wheelIsArm) // アームは全弦に効くので、チャンネルは区別しない
+        armWheel_ = std::clamp(value, -1.0f, 1.0f);
+    else if (channel >= 1 && channel <= 16)
         channelBend_[static_cast<std::size_t>(channel)] = std::clamp(value, -1.0f, 1.0f);
 }
 
@@ -958,6 +981,41 @@ int Guitar::activeStringCount() const
     return n;
 }
 
+void Guitar::updateArm(float dt)
+{
+    const float target = std::clamp(params_.arm + armWheel_, -1.0f, 1.0f);
+    if (target == 0.0f && std::abs(armPosition_) < 1e-4f && std::abs(armVelocity_) < 1e-3f) {
+        armPosition_ = armVelocity_ = 0.0f; // 止まったら正確に 0（使っていないときは何もしないのと同じ）
+        return;
+    }
+    // 重り + バネ + 摩擦:  加速度 = ω²·(目標 - 位置) - 2ζω·速度
+    // 目標が 0 = 手を離した、とみなす
+    const bool held = target != 0.0f;
+    const float w = 2.0f * static_cast<float>(kPi) * (held ? kArmHeldHz : kArmFreeHz);
+    const float zeta = held ? 1.0f : kArmFreeDamping;
+    // 速度を先に更新し、新しい速度で位置を動かす（この順番だと揺れが勝手に大きくならない）
+    armVelocity_ += dt * (w * w * (target - armPosition_) - 2.0f * zeta * w * armVelocity_);
+    armPosition_ += dt * armVelocity_;
+    if (armPosition_ > 1.0f) { // ボディに当たって止まる
+        armPosition_ = 1.0f;
+        armVelocity_ = std::min(armVelocity_, 0.0f);
+    }
+}
+
+float Guitar::armCents(int stringIndex) const
+{
+    if (armPosition_ == 0.0f)
+        return 0.0f;
+    // 音程は張力の平方根に比例する:  f ∝ √T  →  半音数 = 6·log2(T/T0)
+    // ブリッジの傾きはどの弦にも同じ長さの伸び縮みを与え、張力の変わり方は弦の太さと張力で違う（armStiffness_）。
+    // 3 弦の張力の変化を基準にして、ほかの弦はその比で動かす
+    const float thirdChange = armPosition_ < 0.0f
+        ? armPosition_ * (1.0f - std::exp2(-params_.armRangeSemitones / 6.0f))
+        : armPosition_ * (std::exp2(kArmUpSemitones / 6.0f) - 1.0f);
+    const float tension = std::max(1.0f + thirdChange * armStiffness_[static_cast<std::size_t>(stringIndex)], kArmMinTension);
+    return 600.0f * std::log2(tension);
+}
+
 void Guitar::updateControls()
 {
     const double interval = GuitarString::kControlInterval;
@@ -968,6 +1026,8 @@ void Guitar::updateControls()
         vibratoPhase_ -= static_cast<float>(2.0 * kPi);
     const float vibrato = modWheel_ * params_.vibratoDepthCents * 0.5f * (1.0f - std::cos(vibratoPhase_));
 
+    updateArm(static_cast<float>(interval / sampleRate_));
+
     // ベンドは 10ms で滑らかに追従させる（MIDI の値は階段状なので）
     const auto smooth = static_cast<float>(1.0 - std::exp(-interval / (0.010 * sampleRate_)));
     for (std::size_t s = 0; s < strings_.size(); ++s) {
@@ -975,7 +1035,7 @@ void Guitar::updateControls()
         const float target = channelBend_[static_cast<std::size_t>(st.channel)] * params_.bendRangeSemitones;
         st.bendSemitones += smooth * (target - st.bendSemitones);
         updateSlide(static_cast<int>(s), static_cast<float>(interval / sampleRate_));
-        strings_[s].setPitchOffsetCents(st.bendSemitones * 100.0f + vibrato);
+        strings_[s].setPitchOffsetCents(st.bendSemitones * 100.0f + vibrato + armCents(static_cast<int>(s)));
     }
 }
 

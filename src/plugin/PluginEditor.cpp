@@ -6,9 +6,9 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     , keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
-    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残り 7 個が 3 段目（演奏）
+    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残り 9 個が 3 段目（演奏）
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 18> defs { {
+    const std::array<Def, 20> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
@@ -25,6 +25,8 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         { "vibratoDepth", "Vib Depth" },
         { "vibratoRate", "Vib Rate" },
         { "bendRange", "Bend Range" },
+        { "arm", "Arm" },
+        { "armRange", "Arm Range" },
         { "fretBuzz", "Fret Buzz" },
         { "sympathetic", "Sympathetic" },
     } };
@@ -85,6 +87,11 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     addAndMakeVisible(legatoButton_);
     legatoAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor_.apvts, "legato", legatoButton_);
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("wheelMode")))
+        wheelMode_.addItemList(choice->choices, 1);
+    addAndMakeVisible(wheelMode_);
+    wheelModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processor_.apvts, "wheelMode", wheelMode_);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("stringMode")))
         stringMode_.addItemList(choice->choices, 1);
     addAndMakeVisible(stringMode_);
@@ -202,13 +209,15 @@ void PhisGuitarEditor::resized()
     humFreqLabel_.setBounds(humCell.removeFromTop(20));
     humFreq_.setBounds(humCell.withSizeKeepingCentre(humCell.getWidth(), 26));
 
-    // 3 段目: 演奏。7 つのつまみ + 右端にトグルとドロップダウンを縦に並べる
+    // 3 段目: 演奏。9 つのつまみ + 右端にトグルとドロップダウン 2 つを縦に並べる
     auto bottom = area;
-    // 7 つのつまみ + 右端のオプション欄 = 8 列
-    const int w3 = bottom.getWidth() / 8;
+    constexpr int optionWidth = 122;
+    const int w3 = (bottom.getWidth() - optionWidth) / 9;
     for (std::size_t i = 2 * kKnobsPerRow - 1; i < knobs_.size(); ++i)
         placeKnob(knobs_[i], bottom.removeFromLeft(w3));
     auto optionCell = bottom.reduced(6);
-    legatoButton_.setBounds(optionCell.removeFromTop(optionCell.getHeight() / 2).withSizeKeepingCentre(optionCell.getWidth(), 26));
-    stringMode_.setBounds(optionCell.withSizeKeepingCentre(optionCell.getWidth(), 26));
+    const int optionHeight = optionCell.getHeight() / 3;
+    for (juce::Component* c : { static_cast<juce::Component*>(&legatoButton_), static_cast<juce::Component*>(&wheelMode_),
+                                static_cast<juce::Component*>(&stringMode_) })
+        c->setBounds(optionCell.removeFromTop(optionHeight).withSizeKeepingCentre(optionCell.getWidth(), 26));
 }

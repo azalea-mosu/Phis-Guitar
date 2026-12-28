@@ -57,6 +57,9 @@ struct GuitarParams {
     float vibratoDepthCents = 40.0f; // モジュレーションホイール最大時の揺れ幅
     float vibratoRateHz = 5.5f;
     float bendRangeSemitones = 2.0f; // ピッチベンド最大時
+    float arm = 0.0f;                // -1..1 トレモロアームの位置（-1 = いっぱいまで押し下げる、+1 = 引き上げる）
+    float armRangeSemitones = 4.0f;  // いっぱいまで押し下げたとき、3 弦が何半音下がるか（ほかの弦は物理で決まる）
+    bool wheelIsArm = false;         // ピッチベンドホイールをチョーキングではなくアームに使う
     bool autoLegato = true;          // 押さえたまま弾いた音をハンマリング/プリングにする
     int muteHand = 0;                // 鍵盤を離したとき: 0 = 左手の指（フレット側）, 1 = 右手の手のひら（ブリッジ側）
     float fretBuzz = 0.65f;          // 0..1 フレットへの当たりやすさ（弦高の低さ）。0 で当たらない。0.65 で実機の 6 弦に近い
@@ -229,6 +232,13 @@ private:
     std::uint64_t lastNoteOnClock_ = 0;
     int controlCounter_ = 0;
     std::array<float, 17> channelBend_ {}; // [1..16] 半音
+    // トレモロアーム。ブリッジはバネで支えられた重りとして動く
+    std::array<float, kNumStrings> armStiffness_ {}; // 弦の伸びやすさの比（3 弦 = 1）
+    float armWheel_ = 0.0f;    // ホイールで動かしている分 -1..1
+    float armPosition_ = 0.0f; // いまのブリッジの傾き
+    float armVelocity_ = 0.0f; // [1/秒]
+    void updateArm(float dt);
+    float armCents(int stringIndex) const; // いまの傾きで、その弦の音程が何セント動くか
     float modWheel_ = 0.0f;
     float vibratoPhase_ = 0.0f;
     bool sustain_ = false;
