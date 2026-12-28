@@ -104,6 +104,16 @@ constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 900.0f
 // 高さだけを上げると 8kHz より上が相対的に暗くなったので、5・4 弦は幅（kReleaseSnapWidth）も狭めた
 constexpr float kReleaseSnap[6] = { 3.0f, 5.5f, 4.5f, 4.8f, 1.5f, 9.6f };
 constexpr float kReleaseSnapWidth[6] = { 1.0f, 0.5f, 0.7f, 1.0f, 1.0f, 0.4f };
+// 強く弾いたとき（ベロシティ 1.0）の変化。6 弦 → 1 弦。0.8 では 0dB・1 倍で、間は直線。
+// 録音 C（5F、ブリッジ PU）の中→強で、弾いた直後 3ms のピークの増え方は弦ごとに大きく違った
+// （6 弦 +5、5 弦 +11、4 弦 +14、3 弦 +12、2 弦 +11、1 弦 +17dB）。全弦同じ設定だと 1〜4 弦が 5〜9dB 足りず、
+// 強く弾いても迫力が出なかった。1 弦ずつ、ピークと低域（60〜500Hz、増えすぎないこと）の両方で選んだ。
+//   高域の量を増やすだけだと、1 次のシェルフなので低域まで持ち上がる。
+//   境目を高くし、振れ幅を下げると、低域を増やさずにピークを出せる。
+//   4・1 弦はピークを完全に合わせると低域が出すぎたので、1〜4dB 手前で止めてある。
+constexpr float kHardShelfDb[6] = { 8.0f, 14.0f, 24.0f, 26.0f, 26.0f, 28.0f };
+constexpr float kHardShelfHz[6] = { 1500.0f, 1500.0f, 1500.0f, 4000.0f, 4000.0f, 4000.0f };
+constexpr float kHardGain[6] = { 0.9f, 0.8f, 0.5f, 0.6f, 0.6f, 0.65f };
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
@@ -556,6 +566,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.pushSec *= std::pow(2.0f, -static_cast<float>(fret) / 12.0f);
     p.releaseSnap = fret > 0 ? kReleaseSnap[si] : 0.0f;
     p.releaseSnapWidth = kReleaseSnapWidth[si];
+    p.hardShelfDb = kHardShelfDb[si];
+    p.hardShelfHz = kHardShelfHz[si];
+    p.hardGain = kHardGain[si];
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));

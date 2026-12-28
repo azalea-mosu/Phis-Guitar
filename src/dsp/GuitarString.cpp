@@ -155,14 +155,10 @@ constexpr float kVelocityToneOctaves = 6.0f;
 // 録音 C（5F、ブリッジ PU）の弾いた直後 50ms では、中→強で 1〜16kHz が 10〜13dB、
 // 中→弱で 1〜2kHz が −6dB、4〜8kHz が −18dB 変わっていた（ノイズではなく倍音として）。
 // そこで励振に 1.5kHz より上を持ち上げる（下げる）シェルフをかけ、量をベロシティで変える。
-// ベロシティ 0.8 では 0dB（以前と同じ音）。1.0 で +14dB、0.55 で −10dB（0.8 から 0.2 あたり −8dB）。
+// ベロシティ 0.8 では 0dB（以前と同じ音）。0.55 で −10dB（0.8 から 0.2 あたり −8dB）。
 constexpr float kVelocityShelfHz = 1500.0f;
-constexpr float kVelocityShelfHardDb = 14.0f; // ベロシティ 0.8 → 1.0 で
 constexpr float kVelocityShelfSoftDb = 8.0f;  // ベロシティ 0.8 → 0.6 で
-// ベロシティ 1.0 での振れ幅の倍率（0.8 で 1、間は直線）。
-// 実機は中→強で 60〜500Hz がほとんど増えず、弾いた直後以外はむしろ少し減る弦が多い。
-// ところが上のシェルフは 1 次なので、1.5kHz より下も少し持ち上げてしまう。その分を全体で下げて打ち消す。
-constexpr float kVelocityHardGain = 0.8f;
+// 0.8 より強いときの量・境目・振れ幅は弦ごとに違うので、Guitar.cpp の kHardShelfDb などで決める。
 // 強く弾いて増えた高域を、張力（音程の上がり）にどれだけ数えないか。1 でまったく数えない、0 で全部数える。
 // 実機も強く弾くと中より音程が少しだけ余分に上がる（6 弦 +3 → +9 セント）ので、1 より少し小さくする。
 constexpr float kHardTensionExponent = 0.7f;
@@ -834,10 +830,10 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     // 1 次ローパスで低い成分 low を取り出し、残り（高い成分）だけを g 倍する:  out = low + g·(x − low)
     {
         const float x = (p.velocity - kVelocityRef) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
-        const float db = x > 0.0f ? kVelocityShelfHardDb * x : kVelocityShelfSoftDb * x;
+        const float db = x > 0.0f ? p.hardShelfDb * x : kVelocityShelfSoftDb * x;
         if (db != 0.0f) {
             const float g = std::pow(10.0f, db / 20.0f);
-            const float b = std::exp(-2.0f * static_cast<float>(kPi) * kVelocityShelfHz / fs);
+            const float b = std::exp(-2.0f * static_cast<float>(kPi) * (x > 0.0f ? p.hardShelfHz : kVelocityShelfHz) / fs);
             float low = 0.0f;
             float before = 0.0f, after = 0.0f; // シェルフの前と後のエネルギー
             for (std::size_t i = 0; i < len; ++i) {
@@ -880,7 +876,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         // （以前は全体も増やしていたので、強く弾くと持続音まで大きくなり、弾いた瞬間が相対的に目立たなかった）
         const float gainVelocity = std::min(p.velocity, kVelocityRef);
         const float hard = std::max(p.velocity - kVelocityRef, 0.0f) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
-        const float hardGain = 1.0f + (kVelocityHardGain - 1.0f) * hard; // kVelocityHardGain の説明
+        const float hardGain = 1.0f + (p.hardGain - 1.0f) * hard; // Guitar.cpp の kHardGain の説明
         const float velocityGain = std::pow(gainVelocity, kVelocityGainExponent) * std::pow(kVelocityRef, 1.5f - kVelocityGainExponent);
         const float gain = hardGain * norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
         for (std::size_t i = 0; i < len; ++i)
