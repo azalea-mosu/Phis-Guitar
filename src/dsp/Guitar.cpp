@@ -167,6 +167,12 @@ constexpr float kTensionScale = 0.095f;
 constexpr float kDisplacementScale[6] = { 1.0f, 1.29f, 1.63f, 1.63f, 2.07f, 2.58f };
 constexpr float kTensionDisplacementPower = 3.0f;
 
+// ブラッシングのときの、上の kFrettedPluckLevelDb の代わり [dB]。持続音が無いので、同じ補正では 1 弦が 6dB ほど小さすぎた
+constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
+// ブラッシングの音程のずれ [セント]。指は柔らかく、波が少し先まで入り込むので、触れたフレットの音より低くなる
+// （実機の録音では弦によって 0〜−130 セント。その中ほど）
+constexpr float kDeadPitchCents = -50.0f;
+
 // 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
 constexpr double kChordWindowSec = 0.040;
 // ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
@@ -597,12 +603,14 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.hardShelfHz = kHardShelfHz[si];
     p.hardGain = kHardGain[si];
     if (fret > 0)
-        p.level = std::pow(10.0f, kFrettedPluckLevelDb[si] / 20.0f);
+        p.level = std::pow(10.0f, (dead ? kDeadPluckLevelDb[si] : kFrettedPluckLevelDb[si]) / 20.0f);
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].setDead(dead);
-    strings_[si].pluck(midiToHz(specs_[si].openNote + fret), inharmonicityFor(s, fret), p, nextSeed(s));
+    const float hz = midiToHz(specs_[si].openNote + fret)
+                   * (dead ? std::pow(2.0f, kDeadPitchCents / 1200.0f) : 1.0f);
+    strings_[si].pluck(hz, inharmonicityFor(s, fret), p, nextSeed(s));
     setFretGeometry(s, fret);
     for (auto& sensor : sensors_[si]) {
         if (wasActive)

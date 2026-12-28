@@ -96,9 +96,10 @@ constexpr float kPalmMuteT60High = 0.04f;
 // 減衰「時間」ではなく「1 往復あたり」で決めるのは、指は波が通るたびに一定の割合を吸うため。
 // 周期の長い低音弦ほど「ボッ」と長めに、高音弦ほど「チッ」と短くなる。
 // 柔らかい指は細かい振動ほどよく吸うので、高域は多めにする。
-// （実機のブラッシングの録音はまだ無いので、音の長さの見当で決めた仮の値。40dB 下がるまで 6 弦 5F で約 0.1 秒、1 弦 5F で約 0.03 秒）
-constexpr double kDeadLossDb = 4.0;      // 基音
-constexpr double kDeadLossHighDb = 7.0;  // 4kHz
+// 自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）を倍音ごとに測ると、1 往復で
+// 基音は 1.0〜2.9dB（中央値 約 2dB）、2 倍音より上は 3〜4dB 失っていて、弦による決まった差はなかった。
+constexpr double kDeadLossDb = 2.2;     // 基音
+constexpr double kDeadLossHighDb = 3.5; // 4kHz
 
 // 弾き直したとき、前の振動をどれだけ残すか
 constexpr float kRepluckRemain = 0.25f;
