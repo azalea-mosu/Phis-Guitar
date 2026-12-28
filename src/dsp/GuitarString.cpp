@@ -878,7 +878,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         const float hard = std::max(p.velocity - kVelocityRef, 0.0f) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
         const float hardGain = 1.0f + (p.hardGain - 1.0f) * hard; // Guitar.cpp の kHardGain の説明
         const float velocityGain = std::pow(gainVelocity, kVelocityGainExponent) * std::pow(kVelocityRef, 1.5f - kVelocityGainExponent);
-        const float gain = hardGain * norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
+        const float gain = p.level * hardGain * norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
         for (std::size_t i = 0; i < len; ++i)
             excitation_[i] *= gain;
     }

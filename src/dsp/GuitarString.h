@@ -36,6 +36,7 @@ struct PluckParams {
     float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
     float releaseSnap = 0.0f;    // 離す瞬間の鋭い山の高さ（押す力の最大値に対する倍率。Guitar.cpp の kReleaseSnap）
     float releaseSnapWidth = 1.0f; // 離す瞬間の山の幅の倍率（1 = kReleaseSnapSec。Guitar.cpp の kReleaseSnapWidth）
+    float level = 1.0f;            // 弾く強さ（振れ幅）の倍率（Guitar.cpp の kFrettedPluckLevelDb）
     // ベロシティ 0.8 より強く弾いたときの変化（1.0 での値。Guitar.cpp の kHardShelfDb など）
     float hardShelfDb = 14.0f;     // 高域を持ち上げる量 [dB]
     float hardShelfHz = 1500.0f;   // 持ち上げ始める周波数 [Hz]
