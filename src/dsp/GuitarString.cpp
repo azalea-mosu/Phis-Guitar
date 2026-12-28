@@ -347,6 +347,7 @@ void GuitarString::reset()
     muteTickPos_ = muteTickLength_ = 0;
     muteThumpPos_ = muteThumpLength_ = 0;
     thump_ = 0.0f;
+    scrapeAmp_ = scrapeAmpTarget_ = scrapeLow_ = scrapeBand_ = 0.0f;
     touchActive_ = false;
     for (auto& pol : pol_)
         pol.touchM = 0;
@@ -972,6 +973,34 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     envelope_ = std::max(envelope_, 0.5f);
 }
 
+void GuitarString::slideTo(float frequencyHz, float inharmonicity, float keep)
+{
+    if (!active_)
+        return;
+    released_ = false;
+    touchActive_ = false;
+    for (auto& pol : pol_) {
+        pol.touchM = 0;
+        pol.scaleState(keep);
+    }
+    history_.scale(keep);
+    meanSquare_ *= keep * keep;
+    // ハンマリング（legato）と違い、叩く励振は入れない。遅延も一気には変えず、
+    // 次の kControlInterval（約 0.3ms）をかけて動かす。フレットの山を指が乗り越える短い間に当たる。
+    setFret(frequencyHz, inharmonicity, false);
+    updatePitch(false);
+    controlCounter_ = kControlInterval;
+    envelope_ = std::max(envelope_, 1e-3f);
+}
+
+void GuitarString::setScrape(float amp, float centerHz)
+{
+    scrapeAmpTarget_ = amp;
+    if (amp > 0.0f)
+        scrapeF_ = 2.0f * std::sin(static_cast<float>(kPi) * std::clamp(centerHz, 100.0f, 0.15f * static_cast<float>(sampleRate_))
+                                   / static_cast<float>(sampleRate_));
+}
+
 void GuitarString::release(float muteNoise, const ReleaseTouch& touch)
 {
     if (!active_ || released_)
@@ -1141,6 +1170,14 @@ float GuitarString::process()
     float tick = 0.0f;
     if (muteTickPos_ < muteTickLength_)
         tick = muteTick_[muteTickPos_++];
+    if (scrapeAmpTarget_ > 0.0f || scrapeAmp_ > 1e-7f) {
+        // 状態変数フィルタ（Chamberlin 型）のバンドパス。Q ≈ 1.4 のゆるい山
+        scrapeAmp_ += 0.005f * (scrapeAmpTarget_ - scrapeAmp_); // 約 5ms で滑らかに
+        scrapeLow_ += scrapeF_ * scrapeBand_;
+        const float high = scrapeAmp_ * nextNoise(rng_) - scrapeLow_ - 0.7f * scrapeBand_;
+        scrapeBand_ += scrapeF_ * high;
+        tick += scrapeBand_;
+    }
     thump_ = muteThumpPos_ < muteThumpLength_ ? muteThump_[muteThumpPos_++] : 0.0f;
 
     // ブリッジから来た波（ほかの弦の振動でブリッジが動いた分）。ブリッジは主に表板に垂直に動くので縦に入れる

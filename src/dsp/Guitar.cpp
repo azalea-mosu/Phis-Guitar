@@ -173,6 +173,24 @@ constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
 // （実機の録音では弦によって 0〜−130 セント。その中ほど）
 constexpr float kDeadPitchCents = -50.0f;
 
+// ---- スライド ----
+// かかる時間 [秒] = kSlideSecPerRootFret × √(フレット数)、ベロシティ 0.8 のとき。
+// 遠くへ動くときほど手は速く動くので、距離には比例しない（2 フレット 約 80ms、12 フレット 約 190ms）。
+constexpr float kSlideSecPerRootFret = 0.055f;
+// ベロシティを 0.1 上げるごとに、時間を 2^-0.3 倍（約 0.8 倍）にする。強く弾くほど素早いスライドになる
+constexpr float kSlideVelocityOctaves = 3.0f;
+// フレットを 1 本越えるたびに残る振動の割合（指が滑る間に少し失われる）
+constexpr float kSlideKeep = 0.97f;
+// 指は押さえるフレットの少し手前（ナット側）にいる。0.3 = フレット 3 割ぶん手前
+constexpr float kSlideFingerBehind = 0.3f;
+// 弦をこする音。巻弦は巻線の溝を指が 1 本越えるたびに小さく揺れるので、
+//   音の高さ = 指の速さ ÷ 巻線の太さ    （1 m/s、0.25mm なら 4kHz）
+// プレーン弦は溝がないので、ずっと小さい。大きさは耳で決めた仮の値（実機の録音はまだ無い）
+constexpr float kWrapWireMm[6] = { 0.33f, 0.23f, 0.13f, 0.0f, 0.0f, 0.0f }; // 巻線の太さ（概算）
+constexpr float kScrapeGainWound = 0.005f;  // 1 m/s のとき
+constexpr float kScrapeGainPlain = 0.0015f;
+constexpr float kScrapePlainHz = 3000.0f;
+
 // 和音とみなす時間差。これより短い間隔のノートはハンマリング/プリングにしない
 constexpr double kChordWindowSec = 0.040;
 // ハンマリング/プリングにする最大の音程差（半音）。指が届く範囲
@@ -494,12 +512,97 @@ int Guitar::findLegatoString(int midiNote) const
     return best;
 }
 
+int Guitar::findSlideString(int midiNote) const
+{
+    // 押さえている弦のうち、いちばん近くから滑らせられるもの。
+    // ついさっき（同じ和音の中で）動かし始めた弦は除く → 2 本以上をまとめてスライドできる
+    int best = -1;
+    int bestDistance = 1 << 30;
+    for (int s = 0; s < kNumStrings; ++s) {
+        const auto& st = state_[static_cast<std::size_t>(s)];
+        if (st.numHeld == 0 || static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_)
+            continue;
+        const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
+        const int distance = std::abs(midiNote - st.held[static_cast<std::size_t>(st.numHeld - 1)]);
+        // 開放弦は指で押さえていないので、滑らせられない
+        if (fret < 1 || fret > kNumFrets || st.fret < 1 || distance == 0 || distance >= bestDistance)
+            continue;
+        if (!strings_[static_cast<std::size_t>(s)].isActive() || strings_[static_cast<std::size_t>(s)].isDead())
+            continue;
+        best = s;
+        bestDistance = distance;
+    }
+    return best;
+}
+
+void Guitar::startSlide(int stringIndex, int midiNote, float velocity)
+{
+    auto& st = state_[static_cast<std::size_t>(stringIndex)];
+    const int target = midiNote - specs_[static_cast<std::size_t>(stringIndex)].openNote;
+    // 滑っている途中で行き先が変わったら、いまの指の位置から続ける
+    float from = static_cast<float>(st.fret) - kSlideFingerBehind;
+    if (st.slideDuration > 0.0f) {
+        const float x = st.slideTime / st.slideDuration;
+        from = st.slideFrom + (st.slideTo - st.slideFrom) * x * x * (3.0f - 2.0f * x);
+    }
+    st.slideFrom = from;
+    st.slideTo = static_cast<float>(target) - kSlideFingerBehind;
+    st.slideTime = 0.0f;
+    st.slideDuration = std::max(0.015f, kSlideSecPerRootFret * std::sqrt(std::abs(st.slideTo - from))
+                                            * std::exp2(kSlideVelocityOctaves * (0.8f - velocity)));
+    handFret_ = target;
+}
+
+void Guitar::stopSlide(int stringIndex)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    if (state_[si].slideDuration <= 0.0f)
+        return;
+    state_[si].slideDuration = 0.0f;
+    strings_[si].setScrape(0.0f, 0.0f);
+}
+
+void Guitar::updateSlide(int stringIndex, float dt)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    auto& st = state_[si];
+    if (st.slideDuration <= 0.0f)
+        return;
+    st.slideTime = std::min(st.slideTime + dt, st.slideDuration);
+    // 指の位置: ゆっくり動き出し、途中が一番速く、ゆっくり止まる（smoothstep 3x² - 2x³）
+    const float x = st.slideTime / st.slideDuration;
+    const float position = st.slideFrom + (st.slideTo - st.slideFrom) * x * x * (3.0f - 2.0f * x);
+    // フレットがあるので音程は滑らかには動かず、半音ずつの階段になる。
+    // 指は「すぐ先のフレット」に弦を押し付けているので、鳴るのは位置を切り上げたフレット。
+    const int fret = std::clamp(static_cast<int>(std::ceil(position)), 1, kNumFrets);
+    if (fret != st.fret) {
+        st.fret = fret;
+        strings_[si].setFrettedLoss(frettedLossFor(stringIndex, fret));
+        strings_[si].slideTo(midiToHz(specs_[si].openNote + fret), inharmonicityFor(stringIndex, fret), kSlideKeep);
+        setFretGeometry(stringIndex, fret);
+    }
+    if (st.slideTime >= st.slideDuration) {
+        stopSlide(stringIndex);
+        return;
+    }
+    // 指の速さ [m/s] = フレット/秒 × そのあたりのフレット 1 つぶんの長さ
+    const float fretsPerSec = std::abs(st.slideTo - st.slideFrom) * 6.0f * x * (1.0f - x) / st.slideDuration;
+    const float metersPerFret = static_cast<float>(kScaleLengthM * (1.0 - std::pow(2.0, -1.0 / 12.0))) * std::exp2(-position / 12.0f);
+    const float speed = fretsPerSec * metersPerFret;
+    if (kWrapWireMm[si] > 0.0f)
+        strings_[si].setScrape(kScrapeGainWound * speed, speed * 1000.0f / kWrapWireMm[si]);
+    else
+        strings_[si].setScrape(kScrapeGainPlain * speed, kScrapePlainHz);
+}
+
 void Guitar::playLegato(int stringIndex, int midiNote, float strength)
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     const int fret = midiNote - specs_[si].openNote;
     if (fret > 0)
         handFret_ = fret;
+    stopSlide(stringIndex);
+    state_[si].fret = fret;
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
     strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
     setFretGeometry(stringIndex, fret);
@@ -534,10 +637,35 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
             s = candidate;
     }
 
+    // ---- スライド ----
+    // 押さえている音があれば、弾き直さずにそこから滑らせる。無ければ下へ進んで普通に弾く（= スライドの出発点）
+    if (articulation_ == Articulation::slide) {
+        int from = findSlideString(midiNote);
+        if (s >= 0) { // 弦を指定されているとき
+            const auto& st = state_[static_cast<std::size_t>(s)];
+            const auto& str = strings_[static_cast<std::size_t>(s)];
+            const bool can = st.numHeld > 0 && st.fret > 0 && midiNote > specs_[static_cast<std::size_t>(s)].openNote
+                          && st.held[static_cast<std::size_t>(st.numHeld - 1)] != midiNote && str.isActive() && !str.isDead();
+            from = can ? s : -1;
+        }
+        if (from >= 0) {
+            auto& st = state_[static_cast<std::size_t>(from)];
+            startSlide(from, midiNote, velocity);
+            if (st.numHeld < kMaxHeldPerString)
+                ++st.numHeld;
+            st.held[static_cast<std::size_t>(st.numHeld - 1)] = midiNote;
+            st.velocity = velocity;
+            st.lastNoteOn = clock_;
+            st.pendingRelease = false;
+            lastString_ = from;
+            return;
+        }
+    }
+
     // ---- ハンマリング / プリング ----
     // 指定された弦（なければ自動で探した弦）を押さえたまま、届く範囲の別の音を弾いたとき
     // ブラッシングは 1 音ずつ弾く奏法なので、つなげない
-    if (params_.autoLegato && !partOfChord && !dead) {
+    if (params_.autoLegato && !partOfChord && articulation_ == Articulation::normal) {
         int legatoString = -1;
         if (s >= 0) {
             const auto& st = state_[static_cast<std::size_t>(s)];
@@ -585,6 +713,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
                 strings_[i].release(0.0f);
     }
     handMuting_ = dead;
+    stopSlide(s);
+    state_[si].fret = fret;
 
     PluckParams p;
     p.velocity = velocity;
@@ -650,11 +780,16 @@ void Guitar::noteOff(int midiNote, int channel)
 
         if (st.numHeld > 0) {
             // まだ押さえている音がある: 鳴っていた音を離したならプリングでそこへ戻る
-            if (wasSounding && strings_[s].isActive())
+            // （スライドの奏法なら、滑らせて戻る）
+            if (wasSounding && strings_[s].isActive() && articulation_ == Articulation::slide && st.fret > 0
+                && st.held[static_cast<std::size_t>(st.numHeld - 1)] > specs_[s].openNote)
+                startSlide(static_cast<int>(s), st.held[static_cast<std::size_t>(st.numHeld - 1)], st.velocity);
+            else if (wasSounding && strings_[s].isActive())
                 playLegato(static_cast<int>(s), st.held[static_cast<std::size_t>(st.numHeld - 1)], 0.5f * st.velocity);
         } else if (sustain_) {
             st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
         } else {
+            stopSlide(static_cast<int>(s));
             if (strings_[s].isDead())
                 strings_[s].release(0.0f); // 指は最初から触れているので、止めるときの音は出ない
             else
@@ -691,6 +826,7 @@ void Guitar::sustainPedal(bool down)
 void Guitar::allNotesOff()
 {
     for (std::size_t s = 0; s < strings_.size(); ++s) {
+        stopSlide(static_cast<int>(s));
         strings_[s].release();
         state_[s].numHeld = 0;
         state_[s].pendingRelease = false;
@@ -732,6 +868,7 @@ void Guitar::updateControls()
         auto& st = state_[s];
         const float target = channelBend_[static_cast<std::size_t>(st.channel)] * params_.bendRangeSemitones;
         st.bendSemitones += smooth * (target - st.bendSemitones);
+        updateSlide(static_cast<int>(s), static_cast<float>(interval / sampleRate_));
         strings_[s].setPitchOffsetCents(st.bendSemitones * 100.0f + vibrato);
     }
 }

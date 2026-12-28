@@ -110,9 +110,12 @@ void PhisGuitarEditor::timerCallback()
     if (a == shownArticulation_)
         return;
     shownArticulation_ = a;
-    const bool dead = a == static_cast<int>(phis::Articulation::deadNote);
-    articulationLabel_.setText(dead ? "Dead Note (C#0)" : "Normal (C0)", juce::dontSendNotification);
-    articulationLabel_.setColour(juce::Label::textColourId, dead ? juce::Colours::orange : juce::Colours::lightgrey);
+    // Articulation の並びと同じ順
+    static constexpr std::array<const char*, phis::Guitar::kNumArticulations> names {
+        "Normal (C0)", "Dead Note (C#0)", "Slide (D0)"
+    };
+    articulationLabel_.setText(names[static_cast<std::size_t>(a)], juce::dontSendNotification);
+    articulationLabel_.setColour(juce::Label::textColourId, a == 0 ? juce::Colours::lightgrey : juce::Colours::orange);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)

@@ -84,6 +84,11 @@ public:
     // strength: 指が弦を叩く・はじく強さ（小さな励振として足す）
     void legato(float frequencyHz, float inharmonicity, float strength, std::uint32_t seed);
 
+    // スライド中に 1 フレット進む: 振動を続けたまま長さだけ変える。keep = 残す振動の割合（1 = 全部）
+    void slideTo(float frequencyHz, float inharmonicity, float keep);
+    // 指が弦の上をこする音。amp = 大きさ（弦の波と同じ単位）、centerHz = 音の中心の高さ。amp = 0 で止める
+    void setScrape(float amp, float centerHz);
+
     // ノートオフ: 左手を浮かせて弦をミュートする。
     // 指が振動中の弦に触れる接触音と、手が弦を押さえる「トン」も出す（muteNoise = 0 で無効）
     void release(float muteNoise = 1.0f, const ReleaseTouch& touch = {});
@@ -298,6 +303,11 @@ private:
     float touchFromBridge_ = 0.0f;
     float touchStrength_ = 0.0f;  // 0..1 指が波を吸収する強さ
     int touchRemaining_ = 0;      // 指が完全に弦を止めるまでのサンプル数
+
+    // 指が弦をこする音（ノイズをバンドパスに通して縦の振動に入れる）
+    float scrapeAmp_ = 0.0f, scrapeAmpTarget_ = 0.0f;
+    float scrapeF_ = 0.1f;                    // 中心の高さ（状態変数フィルタの係数）
+    float scrapeLow_ = 0.0f, scrapeBand_ = 0.0f; // フィルタの状態
 
     float envelope_ = 0.0f;
     float envelopeDecay_ = 0.999f;

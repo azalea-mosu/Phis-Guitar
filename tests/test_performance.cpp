@@ -6,6 +6,7 @@
 //   4. パームミュート: 減衰がはっきり速くなる
 //   5. 弦指定モード: MIDI チャンネルで弦が決まる
 //   7. ブラッシング: キースイッチで切り替わり、音はすぐ消え、ほかの弦も鳴らない
+//   8. スライド: 弾き直さず同じ弦で、半音ずつ動いて目的の音に着く。離すと戻る。2 本まとめても動く
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -316,6 +317,78 @@ void testDeadNote()
     check(g.articulation() == phis::Articulation::normal && rmsDb(y, 0.7, 1.0) > rmsDb(y, 0.0, 0.05) - 25.0, "back to normal: note sustains");
 }
 
+// from〜to 秒で一番強い成分の周波数を、f のまわり ±1 半音から探す
+double peakNear(const std::vector<float>& x, double from, double to, double f)
+{
+    double best = 0.0, bestHz = 0.0;
+    for (double c = -100.0; c <= 100.0; c += 2.0) {
+        const double hz = f * std::pow(2.0, c / 1200.0);
+        const double a = toneAmp(x, from, to, hz);
+        if (a > best) {
+            best = a;
+            bestHz = hz;
+        }
+    }
+    return bestHz;
+}
+
+void testSlide()
+{
+    std::printf("slide (keyswitch)\n");
+    phis::GuitarParams p;
+    const auto hz = [](int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); };
+    auto g = makeGuitar(p);
+    g.noteOn(26, 0.8f); // D0 = スライド
+    check(g.articulation() == phis::Articulation::slide, "keyswitch selects slide");
+    g.noteOn(48, 0.8f); // 5 弦 3F
+    run(g, 0.4);
+    const int s = g.stringOfLastNote();
+    std::vector<float> up;
+    g.noteOn(57, 0.8f); // → 12F。ハンマリングの届く範囲より遠い
+    run(g, 1.0, &up);
+    check(g.stringOfLastNote() == s && g.activeStringCount() >= 1, "slides on the same string");
+    const double got = 1200.0 * std::log2(peakNear(up, 0.4, 1.0, hz(57)) / hz(57));
+    std::printf("    3F -> 12F lands at %+.0f cent\n", got);
+    check(std::abs(got) < 6.0, "arrives in tune");
+    check(rmsDb(up, 0.4, 0.8) > rmsDb(up, 0.0, 0.05) - 12.0, "keeps ringing");
+    // 途中の音（7F = 52）を通る
+    double mid = 0.0;
+    for (double t = 0.05; t < 0.15; t += 0.01)
+        mid = std::max(mid, toneAmp(up, t, t + 0.03, hz(52)));
+    check(mid > 5.0 * toneAmp(up, 0.5, 0.8, hz(52)), "passes through the frets between");
+
+    g.noteOff(57);
+    std::vector<float> back;
+    run(g, 1.0, &back);
+    check(std::abs(1200.0 * std::log2(peakNear(back, 0.4, 1.0, hz(48)) / hz(48))) < 6.0, "releasing slides back");
+
+    // 滑っている途中で離しても、きちんと止まる
+    auto c = makeGuitar(p);
+    c.noteOn(26, 0.8f);
+    c.noteOn(48, 0.8f);
+    run(c, 0.3);
+    c.noteOn(57, 0.3f);
+    run(c, 0.1);
+    c.noteOff(48);
+    c.noteOff(57);
+    std::vector<float> tail;
+    run(c, 1.5, &tail);
+    check(rmsDb(tail, 1.2, 1.5) < rmsDb(tail, 0.0, 0.05) - 30.0, "note off during a slide stops the string");
+
+    // パワーコード（2 本）をまとめてスライド: 新しい弦を弾かずに、2 本とも動く
+    auto d = makeGuitar(p);
+    d.noteOn(26, 0.8f);
+    d.noteOn(43, 0.8f);
+    d.noteOn(50, 0.8f);
+    run(d, 0.4);
+    std::vector<float> chord;
+    d.noteOn(45, 0.8f);
+    d.noteOn(52, 0.8f);
+    run(d, 1.0, &chord);
+    check(toneAmp(chord, 0.5, 1.0, hz(45)) > 5.0 * toneAmp(chord, 0.5, 1.0, hz(43))
+          && toneAmp(chord, 0.5, 1.0, hz(52)) > 5.0 * toneAmp(chord, 0.5, 1.0, hz(50)), "two strings slide together");
+}
+
 int main()
 {
     testTensionGlide();
@@ -326,6 +399,7 @@ int main()
     testTouchHarmonics();
     testHum();
     testDeadNote();
+    testSlide();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

@@ -25,6 +25,7 @@ namespace phis {
 enum class Articulation {
     normal,   // 通常のピッキング
     deadNote, // ブラッシング: 左手で弦に触れたまま弾く「チャッ」という音
+    slide,    // スライド: 押さえたまま次の音を弾くと、指を滑らせてつなぐ
 };
 
 struct GuitarParams {
@@ -89,7 +90,7 @@ public:
     // まだ奏法を割り当てていない鍵盤は、押しても何も起きない
     static constexpr int kKeyswitchFirst = 24;
     static constexpr int kKeyswitchLast = 35;
-    static constexpr int kNumArticulations = 2;
+    static constexpr int kNumArticulations = 3;
 
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
@@ -123,6 +124,10 @@ private:
         float velocity = 0.8f;
         bool pendingRelease = false; // サステインペダルで止めるのを保留中
         std::uint64_t lastNoteOn = 0;
+        // スライド（指を滑らせている間だけ slideDuration > 0）。位置の単位はフレット
+        int fret = 0;                // いま鳴っているフレット
+        float slideFrom = 0.0f, slideTo = 0.0f;
+        float slideTime = 0.0f, slideDuration = 0.0f; // 経過 / 全体 [秒]
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
         std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
         float maxPickupRatio = 0.0f;                   // その中で一番ナット寄り（ネック）の値
@@ -144,6 +149,10 @@ private:
     float pickPositionFor(int stringIndex, int fret) const;
     void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
     void setFretGeometry(int stringIndex, int fret);
+    int findSlideString(int midiNote) const;
+    void startSlide(int stringIndex, int midiNote, float velocity); // 指を滑らせ始める
+    void stopSlide(int stringIndex);
+    void updateSlide(int stringIndex, float dt);                    // コントロールレート: 指を進める
     void playLegato(int stringIndex, int midiNote, float strength);
     void updateControls(); // コントロールレート: ベンドとビブラートを各弦に渡す
     void wakeOpenString(int stringIndex); // 止まっている弦を、共鳴できる開放弦として動かし始める
