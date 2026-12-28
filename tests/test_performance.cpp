@@ -8,7 +8,7 @@
 //   7. ブラッシング: キースイッチで切り替わり、音はすぐ消え、ほかの弦も鳴らない
 //   8. スライド: 弾き直さず同じ弦で、半音ずつ動いて目的の音に着く。離すと戻る。2 本まとめても動く
 //   9. ハーモニクス: 狙った倍音だけが残り、指定した高さで鳴る。無い音は人工ハーモニクス。ピッキングは高い倍音が勝つ
-//  10. 弦のキースイッチ: 指定した弦で鳴る。出せない音は自動、和音の残りは別の弦
+//  10. 弦のキースイッチ: 指定した弦で鳴る。22F より上は鳴らず、和音の残りは別の弦
 //  11. アーム: 弦ごとに違う量だけ下がり、離すと少し揺れて正確に元へ戻る
 //  12. 弦ノイズ: 手が大きく動いたときだけ鳴る。0 なら何も変わらない
 //  13. 出力の大きさ: 最大の強さで弾いても、単音のピークが -0.1 dBFS を超えない
@@ -192,8 +192,12 @@ void testChannelMode()
     check(g.stringOfLastNote() == 5, "ch1 -> 1st string");
     g.noteOn(64, 0.8f, 2); // ch2 = 2 弦の 5 フレット
     check(g.stringOfLastNote() == 4, "ch2 -> 2nd string");
-    g.noteOn(64, 0.8f, 6); // ch6 = 6 弦の 24 フレット → 範囲外なので自動選択
-    check(g.stringOfLastNote() != 0, "out-of-range fret falls back to auto");
+    {
+        auto high = makeGuitar(p);
+        high.noteOn(64, 0.8f, 6); // ch6 = 6 弦の 24 フレット → 鳴らさない
+        run(high, 0.05);
+        check(high.activeStringCount() == 0, "above the 22nd fret of the channel's string is silent");
+    }
     g.noteOn(45, 0.8f, 6); // 6 弦 5 フレット
     check(g.stringOfLastNote() == 0, "ch6 -> 6th string");
 }
@@ -466,11 +470,6 @@ void testStringKeyswitch()
     }
     auto g = makeGuitar(p);
     g.noteOn(29, 0.8f); // 6 弦
-    g.noteOn(76, 0.8f); // 6 弦では 36F になる → 自動（1 弦 12F）
-    check(g.stringOfLastNote() == 5, "unplayable on that string -> automatic");
-    run(g, 0.2);
-    g.noteOff(76);
-    run(g, 0.2);
     // 和音: 6 弦 8F の C のパワーコード。最初の音は 6 弦、残りは 8〜10F に近い弦（5・4 弦）
     g.noteOn(48, 0.8f);
     check(g.stringOfLastNote() == 0, "chord: first note on the selected string");
@@ -491,6 +490,37 @@ void testStringKeyswitch()
     check(g.stringOfLastNote() == 1, "legato stays on the selected string");
     g.noteOff(59);
     g.noteOff(57);
+    // どの弦・どの奏法でも、22F は指定した弦で鳴り、23F は別の弦に回らず鳴らない（ナチュラルハーモニクス以外）
+    const int open[6] = { 40, 45, 50, 55, 59, 64 };
+    bool top = true, above = true;
+    for (const int articulation : { 0, 1, 2, 4 })
+        for (int s = 0; s < 6; ++s)
+            for (const int fret : { 22, 23 }) {
+                auto a = makeGuitar(p);
+                a.noteOn(24 + articulation, 1.0f);
+                a.noteOn(29 + s, 1.0f);
+                a.noteOn(open[s] + fret, 0.8f);
+                run(a, 0.02);
+                if (fret == 22)
+                    top = top && a.activeStringCount() > 0 && a.stringOfLastNote() == s;
+                else
+                    above = above && a.activeStringCount() == 0;
+            }
+    check(top, "the 22nd fret plays on the selected string");
+    check(above, "above the 22nd fret is silent");
+    const auto hz = [](int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); };
+    // 押さえた 22F からつなげても、23F へは行かない
+    for (const int articulation : { 0, 2 }) {
+        auto a = makeGuitar(p);
+        a.noteOn(24 + articulation, 1.0f);
+        a.noteOn(29, 1.0f);
+        a.noteOn(62, 0.8f);
+        run(a, 0.2);
+        a.noteOn(63, 0.8f);
+        std::vector<float> x;
+        run(a, 0.5, &x);
+        check(toneAmp(x, 0.2, 0.5, hz(62)) > 5.0 * toneAmp(x, 0.2, 0.5, hz(63)), "legato and slide stop at the 22nd fret");
+    }
     // B0 で自動に戻る: A3 (57) は 3 弦 2F
     g.noteOn(35, 0.8f);
     run(g, 0.3);

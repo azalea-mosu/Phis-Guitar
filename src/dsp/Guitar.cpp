@@ -748,6 +748,8 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         // ハーモニクスは最高フレットより上の音も出せるので、弦だけ先に決める
         if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic))
             s = candidate;
+        else if (fret > kNumFrets && selectedString_ < 0)
+            return; // 指定された弦の最高フレットより上は、別の弦に回さず、鳴らさない
     }
 
     // キースイッチで弦を指定しているとき（MIDI チャンネルの指定より優先する）
@@ -757,6 +759,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         s = -1;
         const auto& st = state_[static_cast<std::size_t>(selectedString_)];
         const int fret = midiNote - specs_[static_cast<std::size_t>(selectedString_)].openNote;
+        // 指定した弦の最高フレットより上は、別の弦に回さず、鳴らさない（和音の中でも同じ。届く順番で結果が変わらないように）
+        if (fret > kNumFrets && articulation_ != Articulation::harmonic)
+            return;
         // 1 本の弦は 1 音しか出せない。和音の 2 音目からは、左手の位置に近い別の弦に割り振る
         const bool usedInThisChord = partOfChord && st.numHeld > 0
                                   && static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_;
@@ -765,7 +770,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         else if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic)) {
             s = selectedString_;
             bySwitch = true;
-        } // その弦で出せない音は、自動で選ぶ
+        } // 開放弦より低い音は、自動で選ぶ
     }
 
     // ---- スライド ----
@@ -830,9 +835,9 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     if (articulation_ == Articulation::harmonic)
         harmonic = chooseHarmonic(midiNote, s);
     if (articulation_ == Articulation::harmonic && harmonic.string < 0 && bySwitch) {
-        harmonic = chooseHarmonic(midiNote, -1); // 指定の弦では出せないハーモニクスは、出せる弦で鳴らす
-        if (harmonic.string < 0 && midiNote - specs_[static_cast<std::size_t>(s)].openNote > kNumFrets)
-            s = -1;
+        if (midiNote - specs_[static_cast<std::size_t>(s)].openNote > kNumFrets)
+            return; // 22F を押さえた人工ハーモニクス（34F ぶんの高さ）より上
+        harmonic = chooseHarmonic(midiNote, -1); // 指定の弦では出せない低いハーモニクスは、出せる弦で鳴らす
     }
     const bool natural = harmonic.string >= 0; // 出せない低い音（6 弦 12F より下）は普通に弾く
     if (natural)
