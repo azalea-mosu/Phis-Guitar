@@ -185,8 +185,10 @@ constexpr float kPinchTouchPeriods = 5.0f;
 constexpr float kPinchTouchMm = 130.0f;
 // ピックは親指よりこれだけブリッジ側で弾く
 constexpr float kPinchPickOffsetMm = 15.0f;
-// 節の近くを弾くと狙った倍音が弱くなるので、奏者はふつう強めに弾く。その分の振れ幅の倍率（約 +4dB）
-constexpr float kPinchLevel = 1.6f;
+// 節の近くを弾くと狙った倍音が弱くなるので、奏者はふつう強めに弾く。
+// ただし 1.6 倍（+4dB）にすると、最大の強さのピークが普通の音より 5dB も大きくなったので、
+// 一番大きい普通の音と同じくらいのピークになるところまで下げた
+constexpr float kPinchLevel = 0.85f;
 
 // ---- スライド ----
 // かかる時間 [秒] = kSlideSecPerRootFret × √(フレット数)、ベロシティ 0.8 のとき。
@@ -1301,7 +1303,7 @@ void Guitar::render(float* out, int numSamples)
                 e += noise;
         }
 
-        // 回路を通して、ケーブルの先の電圧 [V] を出力（0 dBFS = 1V）
+        // 回路を通して、ケーブルの先の電圧 [V] を出力
         out[i] = circuit_.process(emf);
     }
 }

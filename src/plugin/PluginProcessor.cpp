@@ -186,7 +186,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
                 AudioParameterFloatAttributes().withLabel("dB")));
     }
 
-    // 出力は「ケーブルの先の電圧」で 0 dBFS = 1V。アンプシミュの入力に合わせて調整する
+    // 出力は「ケーブルの先の電圧」で 0 dBFS = 4V（kOutputTrim の説明）。アンプシミュの入力に合わせて調整する
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::output, 1 }, "Output",
         NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f,
@@ -249,7 +249,7 @@ void PhisGuitarProcessor::renderRange(juce::AudioBuffer<float>& buffer, int star
         guitar_.render(mono_.data(), n);
 
         for (int i = 0; i < n; ++i)
-            mono_[static_cast<std::size_t>(i)] *= outputGain_.getNextValue();
+            mono_[static_cast<std::size_t>(i)] *= phis::Guitar::kOutputTrim * outputGain_.getNextValue();
 
         for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
             buffer.copyFrom(ch, start, mono_.data(), n);

@@ -98,6 +98,11 @@ public:
     static constexpr int kKeyswitchFirst = 24;
     static constexpr int kKeyswitchLast = 35;
     static constexpr int kNumArticulations = 5;
+    // render() の出力 [V] を 0 dBFS = 4V の信号にする倍率（-12 dB）。プラグインの出口で掛ける。
+    // 最大の強さで弾いた単音のピークは、標準の設定で最大 +10.7 dBV
+    // （全ピックアップ・全弦・全フレット・全奏法、44.1〜96kHz で測定）→ どの音も -0.1 dBFS を超えない。
+    // リミッターで抑えると弾いた瞬間の迫力がつぶれるので、波形の形を変えずに全体を下げている。
+    static constexpr float kOutputTrim = 0.25f;
     static constexpr int kKeyswitchString6 = 29;    // F0
     static constexpr int kKeyswitchStringAuto = 35; // B0
 

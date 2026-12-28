@@ -7,7 +7,7 @@
    GuitarString        Guitar::render              MagneticPickup        StratCircuit / LinearCircuit
 ```
 
-出力は「ケーブルの先の電圧」で、**0 dBFS = 1V** としている。強めのストロークでピークが -5〜-10 dBFS 程度になり、アンプシミュレーターに入れる DI 信号として自然なレベル。
+出力は「ケーブルの先の電圧」で、**0 dBFS = 4V** としている。はじめは 1V だったが、強い音の弾いた瞬間を実機に合わせて大きくした結果、最大の強さで 0 dBFS を 10dB 超えるようになった。リミッターで抑えると弾いた瞬間の形が変わるので、全体を一律に 12dB 下げた（`Guitar::kOutputTrim`）。
 
 ---
 

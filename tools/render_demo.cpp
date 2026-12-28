@@ -228,7 +228,9 @@ int main(int argc, char** argv)
     }
     guitar.render(out.data() + pos, static_cast<int>(totalSamples - pos));
 
-    // 出力はケーブルの先の電圧そのもの（0 dBFS = 1V）。ゲインは掛けない
+    // プラグインと同じ大きさにする（0 dBFS = 4V）
+    for (float& x : out)
+        x *= phis::Guitar::kOutputTrim;
     float peak = 0.0f;
     for (auto& x : out)
         peak = std::max(peak, std::abs(x));

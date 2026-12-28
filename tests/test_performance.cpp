@@ -11,6 +11,7 @@
 //  10. 弦のキースイッチ: 指定した弦で鳴る。出せない音は自動、和音の残りは別の弦
 //  11. アーム: 弦ごとに違う量だけ下がり、離すと少し揺れて正確に元へ戻る
 //  12. 弦ノイズ: 手が大きく動いたときだけ鳴る。0 なら何も変わらない
+//  13. 出力の大きさ: 最大の強さで弾いても、単音のピークが -0.1 dBFS を超えない
 //   6. ハム: 0 なら完全に無音、50/60Hz を選ぶとその倍音（一番強い第 5 倍音）が出る
 // 失敗した項目があれば終了コード 1（ctest が失敗として扱う）
 // ============================================================================
@@ -637,6 +638,35 @@ void testFingerNoise()
     check(lift < big && lift > -100.0, "lifting a finger is quieter");
 }
 
+void testPeakLevel()
+{
+    std::printf("peak level at full velocity\n");
+    // 測定で一番大きかった条件（ブリッジ PU、低いフレット）を、弦と奏法を変えて確かめる
+    const int open[6] = { 40, 45, 50, 55, 59, 64 };
+    phis::GuitarParams p;
+    p.controls.selector = 1;
+    double worst = -200.0;
+    for (const int articulation : { 0, 1, 4 }) { // 通常、ブラッシング、ピッキングハーモニクス
+        for (int s = 0; s < 6; ++s) {
+            for (const int fret : { 0, 1, 2 }) {
+                auto g = makeGuitar(p);
+                g.noteOn(24 + articulation, 1.0f);
+                g.noteOn(29 + s, 1.0f);
+                std::vector<float> x;
+                for (int i = 0; i < 4; ++i) { // 連打（前の余韻に重なる）
+                    g.noteOn(open[s] + fret, 1.0f);
+                    run(g, 0.1, &x);
+                }
+                for (const float v : x)
+                    worst = std::max(worst, 20.0 * std::log10(std::abs(v) * phis::Guitar::kOutputTrim + 1e-12));
+            }
+        }
+    }
+    std::printf("    loudest single note: %.1f dBFS\n", worst);
+    check(worst < -0.1, "no single note exceeds -0.1 dBFS");
+    check(worst > -6.0, "and the headroom is not wasted");
+}
+
 int main()
 {
     testTensionGlide();
@@ -651,6 +681,7 @@ int main()
     testHarmonics();
     testStringKeyswitch();
     testArm();
+    testPeakLevel();
     testFingerNoise();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
