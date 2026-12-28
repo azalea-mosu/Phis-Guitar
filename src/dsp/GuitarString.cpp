@@ -108,6 +108,10 @@ constexpr float kTouchSec = 0.25f;        // 指が触れている時間。そ�
 constexpr float kTouchReleaseT60 = 0.5f;  // 触れている間のループ全体の減衰（主な減衰は指が担う）
 constexpr float kTouchReleaseT60High = 0.15f;
 
+// フレットの硬さ（44.1kHz で 1 サンプルにめり込みを何割もどすか）。0.1 で約 0.2ms かけて押し戻す。
+// 弦は指板の上のフレットの山（幅 約 2.4mm）に巻きつくように当たるので、点の硬い壁より柔らかい。
+constexpr double kContactStiffness = 0.1;
+
 // ピックが離れる瞬間の鋭い山の幅 [秒]（高さは PluckParams::releaseSnap。Guitar.cpp の kReleaseSnap の説明）
 constexpr float kReleaseSnapSec = 0.0001f;
 
@@ -306,6 +310,8 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
         pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
     }
     maxLoopDelay_ = static_cast<float>(maxPeriod) - 8.0f;
+    // めり込みは 1 サンプルごとに (1 - 硬さ) 倍になるので、サンプルレートが違っても同じ速さで戻るように換算する
+    contactStiffness_ = static_cast<float>(1.0 - std::pow(1.0 - kContactStiffness, 44100.0 / sampleRate));
     contactLeak_ = static_cast<float>(std::exp(-2.0 * kPi * 5.0 / sampleRate)); // 5Hz 以下を逃がす積分
     history_.allocate(maxPeriod + 4);
     // 押す時間（最大 10ms）と擦れ（4τ = 12ms）の分も
@@ -1043,14 +1049,23 @@ void GuitarString::applyFretContacts()
     //   ブリッジから離れていく波 = d サンプル前に出ていった波    （遅延線の d 前、d = x/c = β·P/2）
     //   ブリッジへ向かってくる波 = あと d サンプルでブリッジに着く波（遅延線の P - d 前。損失・分散フィルタの遅れも含めて P）
     // その点の速度は 2 つの差（ブリッジで反転するため）。積分すると変位になる。
-    // 変位がフレットの高さ（gap）を超えたら、その点に力を加えて止める。
+    // 変位がフレットの高さ（gap）を超えたら、その点に力を加えて押し戻す。
+    //
+    // 当たる向き: フレットは変位がマイナスの側にある。
+    // 励振の符号は録音の波形と向きがそろうように決めてあるが、録音の極性はピックアップの配線しだいなので、
+    // そこから弦が実際に動く向きは分からない。弾く位置を変えた録音で両方の向きを比べて決めた。
+    //   プラス側:   弾いた瞬間に当たり、ブリッジ寄りで直後のピークが実機より 5〜10dB 大きくなる
+    //   マイナス側: 弾いた瞬間は当たらず、少し遅れて当たる。直後のピークも、位置による差の消え方も実機に近い
+    // （ピックは弦をボディ側へ押し込むので、外れた弦はまずフレットから離れる向きに動く、と考えると合う）
+    //
     // 点に力を加えると、同じ大きさ u の波が両方向へ出ていく。その点の速度は u だけ変わる
     // （右へ出る波 + まだ来ていない左からの波、で数えると u は 1 回ぶん）。
-    // だから止めるには、2 つの波を「それぞれ」全量 delta 直す。
+    // だから 2 つの波を「それぞれ」delta 直す。
     // 半分ずつ直すと、下の vx の式では 2 回数えて止まったように見えるが、実際の速度は半分しか変わらず、
     // その点がダンパーのようにエネルギーを吸ってしまう（巻弦が 4〜10dB 小さくなっていた原因）。
-    // 全量直すと、止まっている間は力が仕事をしないので、当たり自体ではエネルギーは減らない
-    // （硬いフレットに当たった波が跳ね返るだけ。形がくずれて高い倍音へ移った分は、ふだんの損失で減る）。
+    //
+    // delta は「めり込んだ量 × 硬さ」（ばね）。硬さ 1 なら 1 サンプルでぴたりと止まる硬い壁になる。
+    // 硬い壁だと当たった瞬間の角が鋭すぎ、巻弦の 10〜20ms が小さくなった（kContactStiffness の説明）。
     auto& dl = pol_[0].delay;
     const float P = currentPeriod_;
     const float far0 = pol_[0].loopDelay - 5.0f; // これより先は補間（遅延線の読み出し）やフィルタの中にあって直せない
@@ -1062,11 +1077,11 @@ void GuitarString::applyFretContacts()
             continue;
         const float vx = dl.readCubic(far) - dl.readCubic(d);
         float y = contactLeak_ * c.y + vx;
-        if (y > c.gap) {
-            const float delta = c.gap - y; // 速度をこれだけ変えると、ちょうどフレットの高さで止まる
+        if (y < -c.gap) {
+            const float delta = contactStiffness_ * (-c.gap - y);
             dl.addAt(far, delta);
             dl.addAt(d, -delta);
-            y = c.gap;
+            y += delta;
         }
         c.y = y;
     }

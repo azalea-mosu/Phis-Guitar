@@ -35,7 +35,10 @@ constexpr float kNutGapMm = 0.4f; // 開放弦のナット側の高さ（1 フ�
 // 音量は当たりなしと比べてベロシティ 0.8 で 0.5dB、1.0 で 1〜2dB 小さいだけ
 // （以前は当たりの直し方の誤りで、巻弦が 4〜10dB 小さくなっていた）。
 constexpr bool kFretContactEnabled = true;
-constexpr float kFretContactGapScale = 0.4f;
+constexpr float kFretContactGapScale = 0.4f; // 開放弦
+// 押弦の倍率。6 弦 → 1 弦。弾く位置を変えた録音と、押弦の 2 倍音に合わせて狭めた。
+// 当たりが増えると、弾く位置で決まる倍音の谷が埋まり、2 倍音の出すぎと 5 倍音の不足が一緒に減る。
+constexpr float kFrettedContactGapScale[6] = { 0.4f, 0.25f, 0.33f, 0.35f, 0.35f, 0.35f };
 // 当たった瞬間の「カチッ」: ぶつかる速さに比例したノイズを、約 1ms で減衰させながらピックアップの信号に足す。
 // 押し戻しだけだと毎周期同じ形のひずみ（倍音）にしかならないが、衝突音は毎回ばらばらなので
 // 倍音の間が埋まる（実機の 6 弦で見えた「もや」）。
@@ -74,7 +77,7 @@ constexpr float kFrettedHorizontalLpHz[6] = { 200.0f, 200.0f, 400.0f, 0.0f, 0.0f
 //   3 弦: 0.2・900Hz から（800〜1600Hz −26 / −11 → −20、1.6〜3.2kHz −31 / −21 → −33）
 //   2 弦: 0.055（下の横の高域を弱めた分の 800〜1600Hz をそろえる）
 //   4 弦: 0.03（400〜800Hz −9 / −13 → −12）
-constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.03f, 0.2f, 0.055f, 0.04f };
+constexpr float kFrettedHorizontalMidRate[6] = { 0.12f, 0.12f, 0.015f, 0.2f, 0.055f, 0.02f };
 constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 900.0f, 700.0f, 700.0f };
 // 押弦したとき、ピックが離れる瞬間の鋭い山の高さ（押す力の最大値に対する倍率。形は GuitarString.cpp）。
 // 実機の押弦の波形を拡大すると、ピックが押している間なだらかに上がったあと、離す瞬間にさらに上へ鋭く跳ね、
@@ -97,8 +100,10 @@ constexpr float kFrettedHorizontalCornerHz[6] = { 400.0f, 400.0f, 400.0f, 900.0f
 //         （幅 0.1ms のガウス形は、それ自体が 8kHz で −27dB のローパス）
 //   2 弦: 山を 0.3 倍（1.5）。ピックのローパスを下げると、4〜8kHz より先に 12〜16kHz が削れすぎた
 // 5 弦は 3.0（減衰の合わせ直しで縦の中域を速くした分、弾いた直後のピークが 1〜2dB 下がったので戻した）
-constexpr float kReleaseSnap[6] = { 2.5f, 3.0f, 2.5f, 4.8f, 1.5f, 9.6f };
-constexpr float kReleaseSnapWidth[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f };
+// フレットへの当たりの向きを直すと巻弦の直後のピークが下がったので、上げ直した（2.5・3.0・2.5 → 3.0・5.5・4.5）。
+// 高さだけを上げると 8kHz より上が相対的に暗くなったので、5・4 弦は幅（kReleaseSnapWidth）も狭めた
+constexpr float kReleaseSnap[6] = { 3.0f, 5.5f, 4.5f, 4.8f, 1.5f, 9.6f };
+constexpr float kReleaseSnapWidth[6] = { 1.0f, 0.5f, 0.7f, 1.0f, 1.0f, 0.4f };
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
@@ -107,7 +112,7 @@ constexpr float kReleaseSnapWidth[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f };
 // 減衰の合わせ直しで、4 弦にも 0.27 を入れた（1.6〜3.2kHz −30 / −19 → −21、3.2〜6.4kHz −36 / −22 → −33。
 // 4 弦は縦の高域の損失を増やしても変わらず、0.3 秒以降の高域は横の振動だった）。
 // 2 弦は 0.05 に（3.2〜6.4kHz −27 / −36 → −29）
-constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.27f, 0.1f, 0.05f, 0.1f };
+constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.27f, 0.1f, 0.05f, 0.03f };
 
 GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
 {
@@ -403,7 +408,8 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
     float gap[GuitarString::kMaxFretContacts] {};
     int n = 0;
     if (kFretContactEnabled && params_.fretBuzz > 0.0f) {
-        const float scale = (1.0f - 0.9f * std::clamp(params_.fretBuzz, 0.0f, 1.0f)) / (1.0f - 0.9f * 0.65f) * kFretContactGapScale;
+        const float scale = (1.0f - 0.9f * std::clamp(params_.fretBuzz, 0.0f, 1.0f)) / (1.0f - 0.9f * 0.65f)
+                          * (fret > 0 ? kFrettedContactGapScale[si] : kFretContactGapScale);
         const float nutGap = fret > 0 ? 0.0f : kNutGapMm;
         for (int k = fret + 1; k <= fret + kContactFrets && n < GuitarString::kMaxFretContacts; ++k) {
             const float b = static_cast<float>(std::pow(2.0, -(k - fret) / 12.0));

@@ -268,6 +268,7 @@ private:
     };
     std::array<FretContact, kMaxFretContacts> contacts_ {};
     int numContacts_ = 0;
+    float contactStiffness_ = 0.1f; // めり込んだ量のうち、1 サンプルで押し戻す割合
     float contactLeak_ = 0.9993f; // 変位を求める積分のもれ（ゆっくりしたずれを逃がす）
     void applyFretContacts();
     float horizontalLpCoef_ = 1.0f; // 横の励振のローパス（1 = 素通し）
