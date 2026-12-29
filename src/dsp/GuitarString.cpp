@@ -100,13 +100,16 @@ constexpr float kReleaseT60High = 0.03f;
 constexpr float kPalmMuteT60 = 0.35f;
 constexpr float kPalmMuteT60High = 0.04f;
 
-// ブラッシング（左手で弦に触れたまま弾く）: 指が振動を吸い取る速さ。
+// ---- ブラッシング（左手で弦に触れたまま弾く）----
+// 開放弦の 2 か所に指が触れている、とみなす: 指示されたフレットと、そこから 3 半音ナット寄り（指には幅がある）。
+// 指は柔らかいので、波の一部は跳ね返り、一部は吸われ、残りは通り抜ける（GuitarString.h の Finger の説明）。
+// 値は、自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）と、帯域 × 時間で比べて決めた
+constexpr double kFingerSpreadSemitones = 3.0;
+constexpr double kFingerResistance = 2.4; // 振動を吸う強さ（弦のインピーダンスの 2 倍 = 1）
+constexpr double kFingerSpringHz = 580.0; // ばねの強さ。これ ÷ (1 + 抵抗) ≈ 170Hz より低い音は、ばねが勝ってよく跳ね返る
+// 指以外（寝かせた指の腹や手のひら）が全体を消す分。高い音ほど速い:
 //   速さ [dB/ミリ秒] = kDeadRate × (周波数 / kDeadRateHz) ^ kDeadRatePower
-// 柔らかい指は細かい振動ほどよく吸うので、高い音ほど速く消える（「ボ」が「チャッ」より長く残る）。
-// 自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）を周波数帯と時間に分けて測ると、
-// 200Hz で約 0.5、1kHz で約 0.9、3kHz で約 1.6 dB/ms（弦と触れ方によって 2 倍ほどの幅がある）。下の値は全体の差が最小になる所。
-// 以前は「1 往復ごとに 2.2dB（4kHz は 3.5dB）」としていたが、それでは低音弦の高域が実機の何倍も長く残った。
-constexpr double kDeadRate = 0.9;       // kDeadRateHz での速さ [dB/ms]
+constexpr double kDeadRate = 0.38;
 constexpr double kDeadRateHz = 900.0;
 constexpr double kDeadRatePower = 0.6;  // 周波数が 2 倍になると約 1.5 倍速く消える
 constexpr double kDeadHighHz = 4000.0;  // 損失フィルタを合わせる 3 点のうち一番上（下は基音、真ん中は kDeadRateHz）
@@ -304,6 +307,10 @@ void GuitarString::Polarization::resetState()
     loss.reset();
     supportX.clear();
     supportY.clear();
+    for (auto* line : { &toNut, &toBridge, &beyond })
+        line->clear();
+    for (auto* f : { &finger1, &finger2 })
+        f->x1 = f->y1 = 0.0f;
     hfX1 = hfX2 = 0.0f;
     dsX1 = dsX2 = dsY1 = dsY2 = 0.0f;
 }
@@ -321,6 +328,14 @@ void GuitarString::Polarization::scaleState(float k)
     loss.y1 *= k;
     supportX.scale(k);
     supportY.scale(k);
+    if (fingersOn) {
+        for (auto* line : { &toNut, &toBridge, &beyond })
+            line->scale(k);
+        for (auto* f : { &finger1, &finger2 }) {
+            f->x1 *= k;
+            f->y1 *= k;
+        }
+    }
     hfX1 *= k;
     dsX1 *= k; dsX2 *= k; dsY1 *= k; dsY2 *= k;
     hfX2 *= k;
@@ -335,6 +350,8 @@ void GuitarString::prepare(double sampleRate, float lowestFrequencyHz)
         pol.delay.allocate(maxPeriod);
         pol.supportX.allocate(maxPeriod);
         pol.supportY.allocate(maxPeriod);
+        for (auto* line : { &pol.toNut, &pol.toBridge, &pol.beyond })
+            line->allocate(maxPeriod);
         pol.coefSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (0.002 * sampleRate))); // 時定数 2ms
     }
     heard_.allocate(maxPeriod);
@@ -741,6 +758,38 @@ void GuitarString::updatePitch(bool immediate)
         placeTouch(); // 触れている間に音程が動いたら、節に合わせ直す
 }
 
+void GuitarString::placeFingers()
+{
+    const double period = sampleRate_ / frequency_;
+    // 指示された位置からナットまでの往復。開放弦の周期との差がちょうどそれになる
+    const double beyond = dead_ && openHz_ > 0.0f ? sampleRate_ / openHz_ - period : 0.0;
+    const bool on = beyond >= 2.0;
+    const double between = period * (std::exp2(kFingerSpreadSemitones / 12.0) - 1.0); // 2 本の指の間の往復
+    const bool two = beyond - between >= 2.0; // 3F より下では、2 本目の指はナットの外に出る
+
+    // W(s) = s / ((1 + R)s + K) を双一次変換（s → c·(1 - z^-1)/(1 + z^-1)）
+    const double c = 2.0 * sampleRate_;
+    const double top = (1.0 + kFingerResistance) * c;
+    const double k = 2.0 * kPi * kFingerSpringHz;
+    for (auto& pol : pol_) {
+        if (on && !pol.fingersOn) { // 前に使ったときの波が残っていると雑音になる
+            for (auto* line : { &pol.toNut, &pol.toBridge, &pol.beyond })
+                line->clear();
+            for (auto* f : { &pol.finger1, &pol.finger2 })
+                f->x1 = f->y1 = 0.0f;
+        }
+        pol.fingersOn = on;
+        if (!on)
+            continue;
+        pol.fingerGap = two ? std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(0.5 * between))) : 0;
+        pol.nutTrip = static_cast<std::size_t>(std::max(1L, std::lround(beyond - 2.0 * static_cast<double>(pol.fingerGap))));
+        for (auto* f : { &pol.finger1, &pol.finger2 }) {
+            f->b = static_cast<float>(c / (top + k));
+            f->a = static_cast<float>((k - top) / (top + k));
+        }
+    }
+}
+
 void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediateLoss)
 {
     shadowOn_ = false; // ループを設計し直すので、複製は次に当たったときに取り直す（音量の埋め合わせは保つ）
@@ -764,6 +813,7 @@ void GuitarString::setFret(float frequencyHz, float inharmonicity, bool immediat
             ap.a = dispersionA_;
     }
     dispersionStages_ = stages;
+    placeFingers();
     designSupport(); // 縦と横の音程（detuneHz）も決まるので、損失の設計より先に
     for (auto& pol : pol_)
         configureLoss(pol, immediateLoss);
@@ -787,9 +837,9 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
     //   - 「一気に 0」の角が高域を作る。以前は「三角形から一瞬で離す」矩形に、別にインパルスを足して
     //     高域を補っていたが、それが鋭すぎる針（と、その反射）になっていた
     // pushSec = 0 は「ゆっくり押してから離す」（= きれいな三角形から離す、矩形の励振）。
-    const float position = std::clamp(p.pluckPosition * (1.0f + p.jitter * kPositionJitter * nextNoise(rng_)), 0.02f, 0.5f);
+    const float position = std::clamp(p.pluckPosition * (1.0f + p.jitter * p.timingJitter * kPositionJitter * nextNoise(rng_)), 0.02f, 0.5f);
     const auto M = std::max<std::size_t>(1, static_cast<std::size_t>(position * period + 0.5f));
-    const float pushSec = p.pushSec * (1.0f + p.jitter * kPushJitter * nextNoise(rng_)); // 毎回少しばらつく
+    const float pushSec = p.pushSec * (1.0f + p.jitter * p.timingJitter * kPushJitter * nextNoise(rng_)); // 毎回少しばらつく
     const auto push = static_cast<std::size_t>(std::max(0.0f, pushSec * fs));
     const std::size_t tail = static_cast<std::size_t>(0.001f * fs); // ローパスの余韻
     const std::size_t pre = push; // 押し始めから離すまで

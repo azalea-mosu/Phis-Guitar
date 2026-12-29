@@ -35,6 +35,7 @@ struct PluckParams {
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
     float jitter = 1.0f;         // 弾くたびのばらつきの倍率。節の近くを弾くハーモニクスでは、わずかな位置の差で音量が変わるので 0 にする
     float noiseJitter = 1.0f;    // 励振に混ぜる小さな雑音のうち、弾くたびに変わる割合（残りは毎回同じ波形）
+    float timingJitter = 1.0f;   // 弾く位置と押す時間のばらつきの倍率（jitter に掛ける）。どちらも 1 サンプル単位に丸められる
     float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
     float releaseSnap = 0.0f;    // 離す瞬間の鋭い山の高さ（押す力の最大値に対する倍率。Guitar.cpp の kReleaseSnap）
     float releaseSnapWidth = 1.0f; // 離す瞬間の山の幅の倍率（1 = kReleaseSnapSec。Guitar.cpp の kReleaseSnapWidth）
@@ -113,8 +114,13 @@ public:
         float horizontalHighDbPerPass = 0.0f; // 横の振動が 8kHz で 1 周ごとに余分に失う量 [dB]（プレーン弦）
     };
     void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
-    // ブラッシング: 左手の指が弦に軽く触れたまま（フレットには押し付けない）弾く。pluck の前に呼ぶ
-    void setDead(bool dead) { dead_ = dead; }
+    // ブラッシング: 左手の指が弦に軽く触れたまま（フレットには押し付けない）弾く。pluck の前に呼ぶ。
+    // openHz: 開放弦の高さ。指の先（ナット側）の弦の長さを知るのに使う
+    void setDead(bool dead, float openHz = 0.0f)
+    {
+        dead_ = dead;
+        openHz_ = openHz;
+    }
     bool isDead() const { return dead_; }
     // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。
     //   beta: ブリッジからの距離 / 振動する長さ（0..1）、gap: 隙間 [ループの波を積分した単位]
@@ -206,6 +212,50 @@ private:
         float dsB0 = 1.0f, dsB1 = 0.0f, dsB2 = 0.0f, dsA1 = 0.0f, dsA2 = 0.0f;
         float dsX1 = 0.0f, dsX2 = 0.0f, dsY1 = 0.0f, dsY2 = 0.0f;
 
+        // ---- ブラッシング: 開放弦に軽く触れている 2 本の指 ----
+        // ブリッジ側から来た波は、指で一部が跳ね返り、一部は吸われ、残りは通り抜けてナット側へ行く。
+        // 通り抜けた波は 2 本目の指やナットで跳ね返って戻ってくる。その行き来を遅延線で計算する。
+        //
+        // 指 = 柔らかいばね（抵抗 + ばね）。触れた点の速度 v は、両側から来る波の和 a から
+        //     v = W(s)·a,   W(s) = s / ((1 + R)·s + K)
+        // で決まり（R, K は弦のインピーダンスの 2 倍を 1 とした値）、来た波 a に対して v - a が跳ね返る。
+        // ゆっくりした振動ではばねが勝って v ≈ 0（固い端のように跳ね返る）、速い振動ほど通り抜けて吸われる。
+        struct Finger {
+            float b = 0.0f, a = 0.0f; // W(s) を双一次変換した 1 次フィルタの係数
+            float x1 = 0.0f, y1 = 0.0f;
+            float velocity(float in)
+            {
+                const float y = b * (in - x1) - a * y1;
+                x1 = in;
+                y1 = y;
+                return y;
+            }
+        };
+        bool fingersOn = false;
+        std::size_t fingerGap = 0;  // 2 本の指の間を波が渡る時間 [サンプル]。0 = 指は 1 本
+        std::size_t nutTrip = 2;    // ナット側の指からナットまでの往復 [サンプル]
+        Finger finger1, finger2;    // 1 = ブリッジ側（指示されたフレット）、2 = ナット側
+        DelayLine toNut, toBridge, beyond; // 指と指の間（それぞれの向き）、指とナットの間
+        float reflectFromFingers(float fromBridge)
+        {
+            constexpr float kNut = -0.98f; // ナットは固い端: 反転して、ほとんどそのまま戻る
+            const float fromNut = kNut * beyond.readInt(nutTrip);
+            if (fingerGap == 0) {
+                const float v = finger1.velocity(fromBridge + fromNut);
+                beyond.write(v - fromNut);
+                return fromBridge - v;
+            }
+            const float back = toBridge.readInt(fingerGap);
+            const float across = toNut.readInt(fingerGap);
+            const float v1 = finger1.velocity(fromBridge + back);
+            const float v2 = finger2.velocity(across + fromNut);
+            toNut.write(v1 - back);
+            toBridge.write(v2 - across);
+            beyond.write(v2 - fromNut);
+            // ループの遅延線は「固い端で反転して戻った波」を正とするので、跳ね返る波 v1 - fromBridge の符号を変えて返す
+            return fromBridge - v1;
+        }
+
         float detuneHz = 0.0f; // 押さえた音からのずれ（縦と横の違い）
         float t60Scale = 1.0f; // この偏波の減衰時間の倍率
 
@@ -234,6 +284,8 @@ private:
             }
             if (supportCount > 0)
                 x = processSupport(x);
+            if (fingersOn)
+                x = reflectFromFingers(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
                 x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);
             const float out = x + input;
@@ -245,6 +297,7 @@ private:
     void buildExcitation(float period, const PluckParams& p);
     void setFret(float frequencyHz, float inharmonicity, bool immediateLoss = true); // 分散と損失を設計し直す
     void configureLoss(Polarization& pol, bool immediate = false);
+    void placeFingers(); // ブラッシングの 2 本の指の位置と硬さを、ループに反映する
     void placeTouch(); // touchFromBridge_ と touchStrength_ を、ループの中の櫛形フィルタに反映する
     void updatePitch(bool immediate); // コントロールレートの音程計算
     void designSupport(); // 縦と横の音程の差（支え方フィルタと音程のずらし）を設計する
@@ -297,6 +350,7 @@ private:
 
     DecayParams decay_;
     float palmMute_ = 0.0f;
+    float openHz_ = 0.0f;         // 開放弦の高さ（ブラッシングのときだけ使う）
     bool dead_ = false; // 左手の指が弦に触れている（ブラッシング）
     FrettedLoss fretted_;
     struct FretContact {

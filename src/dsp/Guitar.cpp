@@ -184,8 +184,8 @@ constexpr float kTensionDisplacementPower = 3.0f;
 // ブラッシングのときの、上の kFrettedPluckLevelDb の代わり [dB]。持続音が無いので、同じ補正では 1 弦が 6dB ほど小さすぎた
 constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
 // ブラッシングの音程のずれ [セント]。指は柔らかく、波が少し先まで入り込むので、触れたフレットの音より低くなる
-// （実機の録音では弦によって 0〜−130 セント。その中ほど）
-constexpr float kDeadPitchCents = -50.0f;
+// （実機の録音では弦によって 0〜−130 セント）。録音に一番近くなる値
+constexpr float kDeadPitchCents = -80.0f;
 
 // ブラッシングの和音での、弦どうしの音量差 [dB]（6 弦 → 1 弦）。
 // 1 音ずつ弾くときは、どの弦も同じ音量にしている（evenLevel）。実機でまとめて弾くと低音弦のほうが大きく、
@@ -980,8 +980,11 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     p.hardGain = kHardGain[si];
     if (natural || pinch || request.articulation == Articulation::slide)
         p.jitter = 0.0f; // 音量まで揺れてしまう奏法（スライドは、出発点の揺れが着いた後まで残る）
-    else if (dead)
+    else if (dead) {
         p.jitter = 0.3f;
+        // ごくわずかなばらつきでも、丸めの境目にある音では毎回 1 サンプルぶん飛び、短い音なので音量が最大 0.8dB 揺れた
+        p.timingJitter = 0.0f;
+    }
     else if (params_.controls.model == GuitarModel::tele) {
         // 強く弾くと弦がフレットに当たる。当たり方はわずかな違いで大きく変わるので、いつものばらつきのままだと
         // 同じ強さで弾いても音量が最大 1dB 揺れた（弱く弾いても 0.4dB）。0.3dB 以下にするための値
@@ -993,7 +996,7 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
-    strings_[si].setDead(dead);
+    strings_[si].setDead(dead, midiToHz(specs_[si].openNote));
     // ---- ハーモニクス: 触れる位置（ブリッジからの割合）----
     float touch = 0.0f;
     if (natural) {

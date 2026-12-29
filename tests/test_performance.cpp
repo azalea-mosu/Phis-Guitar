@@ -418,6 +418,24 @@ void testDeadStrum()
     }
     check(a == b, "single dead note is not changed");
 
+    // 同じ強さなら、弾くたびの音量は揺れない（弾く位置の丸めで 0.8dB 揺れていた音）
+    p.controls.selector = 2;
+    auto same = makeGuitar(p);
+    same.noteOn(25, 0.8f);
+    same.noteOn(31, 0.8f); // 4 弦
+    double lo = 1e9, hi = -1e9;
+    for (int i = 0; i < 6; ++i) {
+        std::vector<float> hit;
+        same.noteOn(68, 1.0f);
+        run(same, 0.2, &hit);
+        same.noteOff(68);
+        lo = std::min(lo, rmsDb(hit, 0.0, 0.2));
+        hi = std::max(hi, rmsDb(hit, 0.0, 0.2));
+    }
+    std::printf("    repeated 4th string 18F: %.2f dB\n", hi - lo);
+    check(hi - lo < 0.3, "repeated dead notes keep the same level");
+    p.controls.selector = phis::GuitarParams {}.controls.selector;
+
     // 待っている間に止める・通常の奏法に変えても、変な音が残らない
     p.strumMs = 15.0f;
     auto stop = makeGuitar(p);
