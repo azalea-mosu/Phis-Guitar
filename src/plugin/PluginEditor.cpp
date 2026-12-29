@@ -181,15 +181,19 @@ void PhisGuitarEditor::resized()
     constexpr int articulationWidth = 88; // 奏法は名前が長いので広め、残りを弦の 7 つで分ける
     constexpr int numArticulations = phis::Guitar::kNumArticulations;
     const int stringWidth = (switches.getWidth() - gap - articulationWidth * numArticulations) / (kNumKeyswitches - numArticulations);
-    for (int i = 0; i < kNumKeyswitches; ++i) {
-        if (i == numArticulations) {
-            articulationLabel_.setBounds(headings.removeFromLeft(articulationWidth * i));
-            headings.removeFromLeft(gap);
-            stringLabel_.setBounds(headings);
-            switches.removeFromLeft(gap);
-        }
-        keyswitches_[static_cast<std::size_t>(i)].setBounds(switches.removeFromLeft(i < numArticulations ? articulationWidth : stringWidth).reduced(2, 0));
-    }
+    articulationLabel_.setBounds(headings.removeFromLeft(articulationWidth * numArticulations));
+    headings.removeFromLeft(gap);
+    stringLabel_.setBounds(headings);
+    // 奏法と弦でループを分ける。1 つのループの途中で「弦の先頭なら見出しを置いて間を空ける」と分岐していたら、
+    // Windows 版だけ奏法の 5 個が置かれなかった（MSVC の最適化の誤りと見られる）。tests/test_gui.cpp が見張っている
+    const auto placeButton = [&](int index, int width) {
+        keyswitches_[static_cast<std::size_t>(index)].setBounds(switches.removeFromLeft(width).reduced(2, 0));
+    };
+    for (int i = 0; i < numArticulations; ++i)
+        placeButton(i, articulationWidth);
+    switches.removeFromLeft(gap);
+    for (int i = numArticulations; i < kNumKeyswitches; ++i)
+        placeButton(i, stringWidth);
 
     keyMap_.setBounds(area); // つまみ 4 段ぶんの場所
 
