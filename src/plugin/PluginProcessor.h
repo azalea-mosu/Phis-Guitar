@@ -14,6 +14,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -64,6 +65,7 @@ public:
     // いまの奏法（phis::Articulation の番号）。オーディオスレッドが書き、GUI が表示のために読む
     std::atomic<int> currentArticulation { 0 };
     std::atomic<int> currentString { -1 }; // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
+    std::array<std::atomic<std::uint32_t>, phis::Guitar::kNumStrings> fretDisplay {}; // 弦ごとの押さえ方（phis::FretDisplay をまとめた値）
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

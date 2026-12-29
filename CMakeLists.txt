@@ -81,6 +81,7 @@ if(PHIS_BUILD_PLUGIN)
         src/plugin/PluginProcessor.cpp
         src/plugin/PluginEditor.cpp
         src/plugin/KeyMapPanel.cpp
+        src/plugin/GuitarView.cpp
     )
     if(MSVC)
         # ソースは UTF-8。指定しないと、日本語の文字列が PC の文字コードで読まれて化ける

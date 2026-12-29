@@ -1,11 +1,12 @@
 #pragma once
 // ============================================================================
-// PluginEditor: 仮の GUI（3 段）と画面鍵盤（スタンドアロンでの試奏用）
-//   上段: 弦とピッキング   中段: ギター本体の操作部（実機と同じもの）
-//   下段: 演奏（ミュート、張力のうねり、ビブラート、ベンド、レガート、弦の選び方）
-// 見た目は後回し。今は「音を確かめられること」が目的。
+// PluginEditor: プラグインの画面
+//   基本画面（GuitarView）: ギター本体の絵。セレクター、ボリューム、トーンと、弾いている弦・フレット
+//   詳細設定（Settings ボタンで切り替え）: それ以外のつまみ
+//   どちらの画面でも、下に奏法と弦のボタン、画面鍵盤（スタンドアロンでの試奏用）が出る
 // ============================================================================
 
+#include "GuitarView.h"
 #include "KeyMapPanel.h"
 #include "PluginProcessor.h"
 
@@ -32,16 +33,23 @@ private:
 
     void pressKeyswitch(int index); // その鍵盤を弾いたのと同じことをする（0 = C0 … 11 = B0）
 
-    // 1 秒に 20 回、いまの奏法と弦を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
+    // 1 秒に 30 回、いまの奏法と弦を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
     void timerCallback() override;
 
-    static constexpr int kKnobsPerRow = 6;
-    // knobs_ / levelKnobs_ の番号（コンストラクタの defs の並び）。ギターによって使えなくなるもの
-    static constexpr std::size_t kTone1Knob = 7, kTone2Knob = 8, kArmKnob = 16, kArmRangeKnob = 17, kMiddleLevelKnob = 1;
+    void showPage(bool settings);  // true = 詳細設定、false = ギターの画面
+
+    static constexpr std::size_t kKnobsInFirstRow = 8; // 詳細設定の 1 段目。残りの 9 個が 2 段目
+    // knobs_ / levelKnobs_ の番号（コンストラクタの defs の並び）。テレでは使えなくなるもの
+    static constexpr std::size_t kArmKnob = 13, kArmRangeKnob = 14, kMiddleLevelKnob = 1;
 
     PhisGuitarProcessor& processor_;
-    std::array<Knob, 20> knobs_;
-    std::array<Knob, 11> levelKnobs_; // 4 段目: ピックアップごと・弦ごとの出力 + 弦ノイズ + ハム
+
+    GuitarView guitarView_;     // 基本画面
+    juce::Component settings_;  // 詳細設定の画面。下のつまみ類はこの上に置く（表示の切り替えが 1 回で済む）
+    juce::TextButton settingsButton_ { "Settings" };
+
+    std::array<Knob, 17> knobs_;
+    std::array<Knob, 11> levelKnobs_; // 3 段目: ピックアップごと・弦ごとの出力 + 弦ノイズ + ハム
 
     // ハムの周波数（50 / 60Hz）
     juce::ComboBox humFreq_;
@@ -53,13 +61,6 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modelAttachment_;
     int shownModel_ = -1;  // いま画面に出しているギター（0 = ストラト、1 = テレ、-1 = まだ）
     void showModel(int model); // そのギターに付いている操作部だけを使えるようにする
-
-    // ピックアップセレクターはドロップダウンで。ストラト（5 択）とテレ（3 択）を同じ場所に置き、片方だけ見せる
-    juce::ComboBox teleSelector_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> teleSelectorAttachment_;
-    juce::ComboBox selector_;
-    juce::Label selectorLabel_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> selectorAttachment_;
 
     // 演奏: オン / オフはトグルボタン、弦の選び方はドロップダウン
     juce::ToggleButton legatoButton_ { "Auto Legato" };

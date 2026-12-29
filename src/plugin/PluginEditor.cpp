@@ -3,21 +3,19 @@
 PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     : AudioProcessorEditor(p)
     , processor_(p)
+    , guitarView_(p)
     , keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
-    // 先頭 6 個が上段（弦）、次の 5 個が中段（セレクターの右に並ぶ）、残り 9 個が 3 段目（演奏）
+    // 先頭 8 個が 1 段目（弦と出力）、残り 9 個が 2 段目（演奏）。ボリュームとトーンは基本画面にある
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 20> defs { {
+    const std::array<Def, 17> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
         { "pluckPos", "Pick Pos" },
         { "brightness", "Brightness" },
         { "pickupHeight", "PU Height" },
-        { "volume", "Volume" },
-        { "tone1", "Tone 1 (Neck)" },
-        { "tone2", "Tone 2 (M/B)" },
         { "cable", "Cable" },
         { "output", "Output" },
         { "palmMute", "Palm Mute" },
@@ -31,21 +29,23 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         { "sympathetic", "Sympathetic" },
     } };
 
+    addAndMakeVisible(guitarView_);
+    addChildComponent(settings_); // 最初は隠しておく
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
         auto& k = knobs_[i];
         k.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 18);
-        addAndMakeVisible(k.slider);
+        settings_.addAndMakeVisible(k.slider);
 
         k.label.setText(defs[i].name, juce::dontSendNotification);
         k.label.setJustificationType(juce::Justification::centred);
-        addAndMakeVisible(k.label);
+        settings_.addAndMakeVisible(k.label);
 
         k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor_.apvts, defs[i].id, k.slider);
     }
 
-    // 4 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）と、ハム
+    // 3 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）と、ハム
     const std::array<Def, 11> levelDefs { {
         { "bridgeLevel", "Bridge PU" }, { "middleLevel", "Middle PU" }, { "neckLevel", "Neck PU" },
         { "str6Level", "6th Str" }, { "str5Level", "5th Str" }, { "str4Level", "4th Str" },
@@ -56,55 +56,40 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         auto& k = levelKnobs_[i];
         k.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 18);
-        addAndMakeVisible(k.slider);
+        settings_.addAndMakeVisible(k.slider);
         k.label.setText(levelDefs[i].name, juce::dontSendNotification);
         k.label.setJustificationType(juce::Justification::centred);
-        addAndMakeVisible(k.label);
+        settings_.addAndMakeVisible(k.label);
         k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             processor_.apvts, levelDefs[i].id, k.slider);
     }
 
+    // ComboBox の項目はパラメータの選択肢から作る（ID は 1 始まり）
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("model")))
         model_.addItemList(choice->choices, 1);
     addAndMakeVisible(model_);
     modelAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor_.apvts, "model", model_);
-    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("teleSelector")))
-        teleSelector_.addItemList(choice->choices, 1);
-    addChildComponent(teleSelector_);
-    teleSelectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-        processor_.apvts, "teleSelector", teleSelector_);
-
-    // ComboBox の項目はパラメータの選択肢から作る（ID は 1 始まり）
-    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("selector")))
-        selector_.addItemList(choice->choices, 1);
-    addAndMakeVisible(selector_);
-    selectorLabel_.setText("Pickup", juce::dontSendNotification);
-    selectorLabel_.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(selectorLabel_);
-    selectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-        processor_.apvts, "selector", selector_);
-
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("humFreq")))
         humFreq_.addItemList(choice->choices, 1);
-    addAndMakeVisible(humFreq_);
+    settings_.addAndMakeVisible(humFreq_);
     humFreqLabel_.setText("Hum Freq", juce::dontSendNotification);
     humFreqLabel_.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(humFreqLabel_);
+    settings_.addAndMakeVisible(humFreqLabel_);
     humFreqAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "humFreq", humFreq_);
 
     // 演奏: レガート（トグル）と弦の選び方（ドロップダウン）
-    addAndMakeVisible(legatoButton_);
+    settings_.addAndMakeVisible(legatoButton_);
     legatoAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor_.apvts, "legato", legatoButton_);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("wheelMode")))
         wheelMode_.addItemList(choice->choices, 1);
-    addAndMakeVisible(wheelMode_);
+    settings_.addAndMakeVisible(wheelMode_);
     wheelModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "wheelMode", wheelMode_);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("stringMode")))
         stringMode_.addItemList(choice->choices, 1);
-    addAndMakeVisible(stringMode_);
+    settings_.addAndMakeVisible(stringMode_);
     stringModeAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processor_.apvts, "stringMode", stringMode_);
 
@@ -136,6 +121,12 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
+    // 基本画面 ⇔ 詳細設定
+    settingsButton_.setClickingTogglesState(true);
+    settingsButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff2f7fa8));
+    settingsButton_.onClick = [this] { showPage(settingsButton_.getToggleState()); };
+    addAndMakeVisible(settingsButton_);
+
     // キーマップの表。最後に足した部品が一番手前になるので、開くとつまみの上に重なる
     keyMapButton_.setClickingTogglesState(true);
     keyMapButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff2f7fa8)); // 開いている間は光る
@@ -144,9 +135,9 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyMap_.onSelect = [this](int index) { pressKeyswitch(index); };
     addChildComponent(keyMap_); // 最初は閉じておく
 
-    setSize(840, 782);
+    setSize(1000, 664);
     timerCallback(); // 開いた瞬間から表示しておく
-    startTimerHz(20);
+    startTimerHz(30);
 }
 
 void PhisGuitarEditor::pressKeyswitch(int index)
@@ -157,21 +148,27 @@ void PhisGuitarEditor::pressKeyswitch(int index)
     processor_.keyboardState.noteOff(1, note, 0.0f);
 }
 
+void PhisGuitarEditor::showPage(bool settings)
+{
+    guitarView_.setVisible(!settings);
+    settings_.setVisible(settings);
+    // キーマップの表が開いていると、切り替えても見えないので閉じる
+    keyMapButton_.setToggleState(false, juce::dontSendNotification);
+    keyMap_.setVisible(false);
+}
+
 void PhisGuitarEditor::showModel(int model)
 {
     if (model == shownModel_)
         return;
     shownModel_ = model;
     const bool tele = model == 1;
-    selector_.setVisible(!tele);
-    teleSelector_.setVisible(tele);
+    guitarView_.setModel(tele ? phis::GuitarModel::tele : phis::GuitarModel::strat);
     const auto enable = [](Knob& k, bool on) {
         k.slider.setEnabled(on);
         k.slider.setAlpha(on ? 1.0f : 0.3f);
         k.label.setAlpha(on ? 1.0f : 0.3f);
     };
-    knobs_[kTone1Knob].label.setText(tele ? "Tone" : "Tone 1 (Neck)", juce::dontSendNotification);
-    enable(knobs_[kTone2Knob], !tele);          // テレのトーンは 1 つ
     enable(knobs_[kArmKnob], !tele);            // テレのブリッジは固定なので、アームは無い
     enable(knobs_[kArmRangeKnob], !tele);
     enable(levelKnobs_[kMiddleLevelKnob], !tele); // ミドルピックアップも無い
@@ -181,6 +178,7 @@ void PhisGuitarEditor::showModel(int model)
 void PhisGuitarEditor::timerCallback()
 {
     showModel(model_.getSelectedItemIndex());
+    guitarView_.refresh();
     const int articulation = processor_.currentArticulation.load();
     const int string = processor_.currentString.load(); // -1 = 自動（最後のボタン）
     const int stringButton = string < 0 ? kNumKeyswitches - 1 : phis::Guitar::kNumArticulations + string;
@@ -202,7 +200,8 @@ void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
     auto title = area.removeFromTop(32);
-    keyMapButton_.setBounds(title.removeFromRight(110).reduced(8, 4)); // タイトルの右端
+    keyMapButton_.setBounds(title.removeFromRight(110).reduced(4, 4)); // タイトルの右端
+    settingsButton_.setBounds(title.removeFromRight(110).reduced(4, 4));
     model_.setBounds(title.removeFromLeft(160).reduced(6, 4));         // 左端: ギターの種類
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい
@@ -229,49 +228,43 @@ void PhisGuitarEditor::resized()
     for (int i = numArticulations; i < kNumKeyswitches; ++i)
         placeButton(i, stringWidth);
 
-    keyMap_.setBounds(area); // つまみ 4 段ぶんの場所
+    keyMap_.setBounds(area); // ギターの絵と同じ場所に重ねる
+    guitarView_.setBounds(area);
+    settings_.setBounds(area);
 
-    const int rowHeight = area.getHeight() / 4;
-    const int w = area.getWidth() / kKnobsPerRow;
+    // ---- 詳細設定（settings_ の中の座標）----
+    auto page = settings_.getLocalBounds();
+    const int rowHeight = page.getHeight() / 3;
     auto placeKnob = [](Knob& k, juce::Rectangle<int> cell) {
         cell = cell.reduced(6);
         k.label.setBounds(cell.removeFromTop(20));
         k.slider.setBounds(cell);
     };
 
-    // 上段: 弦とピッキング
-    auto top = area.removeFromTop(rowHeight);
-    for (std::size_t i = 0; i < kKnobsPerRow; ++i)
-        placeKnob(knobs_[i], top.removeFromLeft(w));
+    // 1 段目: 弦とピッキング、ケーブル、出力
+    auto top = page.removeFromTop(rowHeight);
+    const int topWidth = top.getWidth() / static_cast<int>(kKnobsInFirstRow);
+    for (std::size_t i = 0; i < kKnobsInFirstRow; ++i)
+        placeKnob(knobs_[i], top.removeFromLeft(topWidth));
 
-    // 中段: セレクター + ボリューム、トーン、ケーブル、出力
-    auto middle = area.removeFromTop(rowHeight);
-    auto selectorCell = middle.removeFromLeft(w).reduced(6);
-    selectorLabel_.setBounds(selectorCell.removeFromTop(20));
-    selector_.setBounds(selectorCell.withSizeKeepingCentre(selectorCell.getWidth(), 26));
-    teleSelector_.setBounds(selector_.getBounds());
-    for (std::size_t i = kKnobsPerRow; i < 2 * kKnobsPerRow - 1; ++i)
-        placeKnob(knobs_[i], middle.removeFromLeft(w));
-
-    // 4 段目（一番下）: 出力のバランス 9 個 + 弦ノイズ + ハム + ハムの周波数 = 12 列
-    auto levels = area.removeFromBottom(rowHeight);
-    constexpr int humFreqWidth = 88; // 「50 Hz」が切れない幅
-    const int lw = (levels.getWidth() - humFreqWidth) / static_cast<int>(levelKnobs_.size());
-    for (auto& k : levelKnobs_)
-        placeKnob(k, levels.removeFromLeft(lw));
-    auto humCell = levels.reduced(6);
-    humFreqLabel_.setBounds(humCell.removeFromTop(20));
-    humFreq_.setBounds(humCell.withSizeKeepingCentre(humCell.getWidth(), 26));
-
-    // 3 段目: 演奏。9 つのつまみ + 右端にトグルとドロップダウン 2 つを縦に並べる
-    auto bottom = area;
-    constexpr int optionWidth = 122;
-    const int w3 = (bottom.getWidth() - optionWidth) / 9;
-    for (std::size_t i = 2 * kKnobsPerRow - 1; i < knobs_.size(); ++i)
-        placeKnob(knobs_[i], bottom.removeFromLeft(w3));
-    auto optionCell = bottom.reduced(6);
+    // 2 段目: 演奏。9 つのつまみ + 右端にトグルとドロップダウン 2 つを縦に並べる
+    auto middle = page.removeFromTop(rowHeight);
+    constexpr int optionWidth = 136;
+    const int middleWidth = (middle.getWidth() - optionWidth) / static_cast<int>(knobs_.size() - kKnobsInFirstRow);
+    for (std::size_t i = kKnobsInFirstRow; i < knobs_.size(); ++i)
+        placeKnob(knobs_[i], middle.removeFromLeft(middleWidth));
+    auto optionCell = middle.reduced(6);
     const int optionHeight = optionCell.getHeight() / 3;
     for (juce::Component* c : { static_cast<juce::Component*>(&legatoButton_), static_cast<juce::Component*>(&wheelMode_),
                                 static_cast<juce::Component*>(&stringMode_) })
         c->setBounds(optionCell.removeFromTop(optionHeight).withSizeKeepingCentre(optionCell.getWidth(), 26));
+
+    // 3 段目: 出力のバランス 9 個 + 弦ノイズ + ハム + ハムの周波数 = 12 列
+    constexpr int humFreqWidth = 88; // 「50 Hz」が切れない幅
+    const int levelWidth = (page.getWidth() - humFreqWidth) / static_cast<int>(levelKnobs_.size());
+    for (auto& k : levelKnobs_)
+        placeKnob(k, page.removeFromLeft(levelWidth));
+    auto humCell = page.reduced(6);
+    humFreqLabel_.setBounds(humCell.removeFromTop(20));
+    humFreq_.setBounds(humCell.withSizeKeepingCentre(humCell.getWidth(), 26));
 }

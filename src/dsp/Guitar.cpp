@@ -829,6 +829,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
             st.held[static_cast<std::size_t>(st.numHeld - 1)] = midiNote;
             st.velocity = velocity;
             st.lastNoteOn = clock_;
+            ++st.pluckCount;
             st.pendingRelease = false;
             lastString_ = from;
             return;
@@ -861,6 +862,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
             else
                 st.held[kMaxHeldPerString - 1] = midiNote;
             st.lastNoteOn = clock_;
+            ++st.pluckCount;
             st.pendingRelease = false;
             lastString_ = legatoString;
             return;
@@ -905,6 +907,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     stopSlide(s);
     state_[si].fret = fret;
     state_[si].harmonic = natural;
+    state_[si].harmonicPartial = natural ? harmonic.partial : 0;
 
     PluckParams p;
     p.velocity = velocity;
@@ -985,6 +988,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     st.velocity = velocity;
     st.pendingRelease = false;
     st.lastNoteOn = clock_;
+    ++st.pluckCount;
     st.contactPeakMm = 0.0f;
     lastString_ = s;
 }
@@ -1033,6 +1037,13 @@ void Guitar::noteOff(int midiNote, int channel)
         }
         return;
     }
+}
+
+FretDisplay Guitar::fretDisplay(int stringIndex) const
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    const auto& st = state_[si];
+    return { st.numHeld > 0 || st.pendingRelease, strings_[si].isDead(), st.fret, st.harmonic ? st.harmonicPartial : 0, st.pluckCount };
 }
 
 void Guitar::pitchBend(int channel, float value)

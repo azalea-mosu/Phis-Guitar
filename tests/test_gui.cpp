@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 namespace {
 juce::String describe(const juce::Component& c)
@@ -19,27 +20,28 @@ juce::String describe(const juce::Component& c)
         text = "label " + label->getText();
     return text + " [" + c.getBounds().toString() + "]";
 }
-// 1 つのギターの画面を調べて、失敗の数を返す。imagePath が空でなければ画像も書き出す
-int testModel(int model, const juce::String& imagePath)
-{
-    std::printf("%s\n", model == 0 ? "Stratocaster" : "Telecaster");
-    PhisGuitarProcessor processor;
-    auto* parameter = processor.apvts.getParameter("model");
-    parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(model)));
-    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
 
-    int failures = 0, buttons = 0;
-    std::vector<juce::Component*> visible;
-    for (auto* child : editor->getChildren())
-        if (child->isVisible())
+int failures = 0;
+
+// parent に直接のっている部品が、全部見えていて重なっていないか。TextButton の数を返す
+// 絵のような、マウスで操作できない部品との重なりは数えない（操作部をその上にのせるため）
+int checkChildren(const juce::Component& parent)
+{
+    int buttons = 0;
+    std::vector<const juce::Component*> visible;
+    for (const auto* child : parent.getChildren()) {
+        bool clicks = false, childClicks = false;
+        child->getInterceptsMouseClicks(clicks, childClicks);
+        if (child->isVisible() && (clicks || childClicks || dynamic_cast<const juce::Label*>(child) != nullptr))
             visible.push_back(child);
+    }
     for (std::size_t i = 0; i < visible.size(); ++i) {
         const auto& c = *visible[i];
         if (dynamic_cast<const juce::TextButton*>(&c) != nullptr) {
             ++buttons;
             std::printf("  %s\n", describe(c).toRawUTF8());
         }
-        if (c.getWidth() < 10 || c.getHeight() < 10 || !editor->getLocalBounds().contains(c.getBounds())) {
+        if (c.getWidth() < 10 || c.getHeight() < 10 || !parent.getLocalBounds().contains(c.getBounds())) {
             std::printf("  [FAIL] not visible: %s\n", describe(c).toRawUTF8());
             ++failures;
         }
@@ -49,30 +51,106 @@ int testModel(int model, const juce::String& imagePath)
                 ++failures;
             }
     }
-    if (buttons != 13) { // キースイッチ 12 個 + Key Map
-        std::printf("  [FAIL] %d buttons\n", buttons);
+    return buttons;
+}
+
+void check(bool ok, const char* what)
+{
+    if (!ok) {
+        std::printf("  [FAIL] %s\n", what);
         ++failures;
     }
+}
 
-    if (imagePath.isNotEmpty()) {
-        const auto image = editor->createComponentSnapshot(editor->getLocalBounds());
-        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(imagePath);
-        file.deleteFile();
-        juce::FileOutputStream out(file);
-        if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream(image, out)) {
-            std::printf("  [FAIL] could not write the image\n");
-            ++failures;
+void writeImage(juce::Component& c, const juce::String& path)
+{
+    if (path.isEmpty())
+        return;
+    const auto image = c.createComponentSnapshot(c.getLocalBounds());
+    const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
+    file.deleteFile();
+    juce::FileOutputStream out(file);
+    check(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out), "could not write the image");
+}
+
+template <typename T>
+std::vector<T*> childrenOf(juce::Component& parent)
+{
+    std::vector<T*> found;
+    for (auto* child : parent.getChildren())
+        if (auto* t = dynamic_cast<T*>(child))
+            found.push_back(t);
+    return found;
+}
+
+// 1 つのギターの、基本画面と詳細設定を調べる。imagePath（.png を除いた名前）が空でなければ画像も書き出す
+void testModel(int model, const juce::String& imagePath)
+{
+    std::printf("%s\n", model == 0 ? "Stratocaster" : "Telecaster");
+    PhisGuitarProcessor processor;
+    auto* parameter = processor.apvts.getParameter("model");
+    parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(model)));
+
+    // 和音を弾いておく: 開放、3F、2F、開放（弦は自動）
+    processor.setRateAndBufferSizeDetails(48000.0, 512);
+    processor.prepareToPlay(48000.0, 512);
+    juce::AudioBuffer<float> audio(2, 512);
+    juce::MidiBuffer midi;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    for (const int note : { 40, 48, 52, 55 })
+        midi.addEvent(juce::MidiMessage::noteOn(1, note, 0.8f), 0);
+    processor.processBlock(audio, midi);
+    const auto fretOf = [&](int string) {
+        const auto d = phis::FretDisplay::unpack(processor.fretDisplay[static_cast<std::size_t>(string)].load());
+        return d.held ? d.fret : -1;
+    };
+    check(fretOf(0) == 0 && fretOf(1) == 3 && fretOf(2) == 2 && fretOf(3) == 0 && fretOf(4) == -1 && fretOf(5) == -1,
+          "the strings and frets of an open C/E chord are reported");
+
+    const auto views = childrenOf<GuitarView>(*editor);
+    check(views.size() == 1 && views[0]->isVisible(), "the guitar is shown first");
+    if (views.empty())
+        return;
+    views[0]->refresh();
+    const auto suffix = [&](const char* s) { return imagePath.isEmpty() ? imagePath : imagePath + s; };
+    check(checkChildren(*editor) == 14, "12 keyswitches + Settings + Key Map");
+    checkChildren(*views[0]);
+    int controls = 0;
+    for (auto* s : childrenOf<juce::Slider>(*views[0]))
+        controls += s->isVisible() ? 1 : 0;
+    check(controls == (model == 0 ? 4 : 3), "only the controls of the real guitar are on the main page");
+    writeImage(*editor, suffix(".png"));
+
+    // 詳細設定に切り替える
+    for (auto* b : childrenOf<juce::TextButton>(*editor))
+        if (b->getButtonText() == "Settings") {
+            b->setToggleState(true, juce::dontSendNotification);
+            b->onClick();
         }
-    }
-    return failures;
+    check(!views[0]->isVisible(), "the settings page replaces the guitar");
+    checkChildren(*editor);
+    for (auto* child : editor->getChildren())
+        if (child->isVisible() && childrenOf<juce::Slider>(*child).size() > 5) {
+            checkChildren(*child);
+            check(childrenOf<juce::Slider>(*child).size() == 28, "28 knobs on the settings page");
+        }
+    writeImage(*editor, suffix("_settings.png"));
+
+    // 離すと消える
+    midi.clear();
+    for (const int note : { 40, 48, 52, 55 })
+        midi.addEvent(juce::MidiMessage::noteOff(1, note), 0);
+    processor.processBlock(audio, midi);
+    check(fretOf(0) == -1 && fretOf(1) == -1 && fretOf(2) == -1 && fretOf(3) == -1, "released strings are cleared");
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
-    const auto path = argc > 1 ? juce::String::fromUTF8(argv[1]) : juce::String();
-    const int failures = testModel(0, path) + testModel(1, path.isEmpty() ? path : path.replace(".png", "_tele.png"));
+    const auto path = argc > 1 ? juce::String::fromUTF8(argv[1]).upToLastOccurrenceOf(".png", false, true) : juce::String();
+    testModel(0, path);
+    testModel(1, path.isEmpty() ? path : path + "_tele");
     std::printf(failures == 0 ? "PASS\n" : "FAIL (%d failures)\n", failures);
     return failures == 0 ? 0 : 1;
 }

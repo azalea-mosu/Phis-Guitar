@@ -89,6 +89,25 @@ struct StringSpec {
     double tensionN;       // 張力 [N]
 };
 
+// 画面に「どの弦のどこを押さえているか」を出すための情報（弦 1 本ぶん）
+struct FretDisplay {
+    bool held = false;       // 押さえている（ペダルで伸ばしている間も含む）
+    bool dead = false;       // ブラッシング
+    int fret = 0;            // 0 = 開放
+    int partial = 0;         // ナチュラルハーモニクスの倍音の番号。0 = ハーモニクスではない
+    std::uint32_t count = 0; // 弾いた回数。画面の更新より短い音も、これが変わったことで分かる
+
+    // 32 ビットにまとめる。std::atomic で 1 回に受け渡せるので、弦の途中の状態が見えることがない
+    std::uint32_t pack() const
+    {
+        return (held ? 1u : 0u) | (dead ? 2u : 0u) | static_cast<std::uint32_t>(fret) << 2 | static_cast<std::uint32_t>(partial) << 8 | (count & 0xffffu) << 16;
+    }
+    static FretDisplay unpack(std::uint32_t v)
+    {
+        return { (v & 1u) != 0, (v & 2u) != 0, static_cast<int>(v >> 2 & 63u), static_cast<int>(v >> 8 & 255u), v >> 16 };
+    }
+};
+
 class Guitar {
 public:
     // constexpr: コンパイル時に決まる定数。配列サイズなどに使える。
@@ -117,6 +136,7 @@ public:
     void noteOff(int midiNote, int channel = 1);
     Articulation articulation() const { return articulation_; }
     int selectedString() const { return selectedString_; } // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
+    FretDisplay fretDisplay(int stringIndex) const; // 画面用: その弦のいまの押さえ方
     void pitchBend(int channel, float value); // value: -1..+1
     void modWheel(float value);               // 0..1
     void palmMuteControl(float value);        // 0..1。CC2 から。つまみ（params.palmMute）と比べて大きいほうが効く
@@ -145,6 +165,8 @@ private:
         std::uint64_t lastNoteOn = 0;
         // スライド（指を滑らせている間だけ slideDuration > 0）。位置の単位はフレット
         int fret = 0;                // いま鳴っているフレット
+        int harmonicPartial = 0;     // その倍音の番号（画面の表示用）
+        std::uint32_t pluckCount = 0; // 弾いた回数（画面の表示用）
         bool harmonic = false;       // ナチュラルハーモニクス（鍵盤の音とフレットが対応しない）
         float slideFrom = 0.0f, slideTo = 0.0f;
         float slideTime = 0.0f, slideDuration = 0.0f; // 経過 / 全体 [秒]
