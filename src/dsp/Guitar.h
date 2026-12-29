@@ -135,7 +135,9 @@ public:
     void prepare(double sampleRate);
     void setParams(const GuitarParams& params);
 
-    // channel は MIDI チャンネル 1〜16（ベンドの適用先と、弦指定モードで使う）
+    // channel は MIDI チャンネル 1〜16（ベンドの適用先と、弦指定モードで使う）。
+    // 音はすぐには鳴らさず、次の render の始めに処理する。同時に打ち込まれた和音は 1 音ずつ続けて届くので、
+    // 全部そろってから弦を決めるため（同じ時刻の音として鳴るので、遅れは無い）
     void noteOn(int midiNote, float velocity, int channel = 1);
     void noteOff(int midiNote, int channel = 1);
     Articulation articulation() const { return articulation_; }
@@ -151,9 +153,13 @@ public:
     void render(float* out, int numSamples);
 
     // テスト用: いま音が出ている弦の数 / ある弦のいまの音程比
-    int activeStringCount() const;
+    int activeStringCount();
     float stringPitchRatio(int stringIndex) const { return strings_[static_cast<std::size_t>(stringIndex)].currentPitchRatio(); }
-    int stringOfLastNote() const { return lastString_; }
+    int stringOfLastNote()
+    {
+        flushNotes();
+        return lastString_;
+    }
     // テスト用: フレットに当たる点の最大変位 [mm]（noteOn でリセット）
     float contactPeakMm(int stringIndex) const { return state_[static_cast<std::size_t>(stringIndex)].contactPeakMm; }
     void resetContactPeaks() { for (auto& st : state_) st.contactPeakMm = 0.0f; }
@@ -210,6 +216,22 @@ private:
         float impactLp1 = 0.0f, impactLp2 = 0.0f;      // 衝突音の高域を削るローパス（2 段）の状態
     };
 
+    // 届いたばかりの音（鍵盤を押す・離す）。flushNotes でまとめて処理する
+    struct NoteEvent {
+        bool on = false;
+        int midiNote = 0;
+        float velocity = 0.0f;
+        int channel = 1;
+    };
+    static constexpr int kMaxNoteEvents = 32;
+    std::array<NoteEvent, kMaxNoteEvents> events_ {};
+    int numEvents_ = 0;
+    void addEvent(const NoteEvent& event);
+    void flushNotes();
+    void playNote(int midiNote, float velocity, int channel, int chordString = -1); // chordString: 和音としてまとめて決めた弦
+    void stopNote(int midiNote);
+    static constexpr int kMaxChordNotes = 8;
+    std::array<int, kMaxChordNotes> chooseChordStrings(const std::array<int, kMaxChordNotes>& notes, int count) const;
     int chooseString(int midiNote, int nearFret = 0) const;
     int findLegatoString(int midiNote) const;
     float inharmonicityFor(int stringIndex, int fret) const;

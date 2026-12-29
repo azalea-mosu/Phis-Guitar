@@ -362,6 +362,61 @@ void testDeadNote()
     check(g.articulation() == phis::Articulation::normal && rmsDb(y, 0.7, 1.0) > rmsDb(y, 0.0, 0.05) - 25.0, "back to normal: note sustains");
 }
 
+// 同時に届いた和音の弦の選び方: 全部の音が鳴り、押さえられる形になる
+void testChordStrings()
+{
+    std::printf("chord string assignment\n");
+    struct Case {
+        const char* name;
+        std::vector<int> notes;
+        std::array<int, 6> frets; // 6 弦 → 1 弦。-1 = 弾かない
+    };
+    const Case cases[] = {
+        { "open E", { 40, 47, 52, 56, 59, 64 }, { 0, 2, 2, 1, 0, 0 } },
+        { "open C", { 48, 52, 55, 60, 64 }, { -1, 3, 2, 0, 1, 0 } },
+        { "open D", { 50, 57, 62, 66 }, { -1, -1, 0, 2, 3, 2 } },
+        { "barre F", { 41, 48, 53, 57, 60, 65 }, { 1, 3, 3, 2, 1, 1 } },
+        { "barre A at 5F", { 45, 52, 57, 61, 64, 69 }, { 5, 7, 7, 6, 5, 5 } },
+        { "all strings 5F", { 45, 50, 55, 60, 64, 69 }, { 5, 5, 5, 5, 5, 5 } },
+        { "all strings 12F", { 52, 57, 62, 67, 71, 76 }, { 12, 12, 12, 12, 12, 12 } },
+    };
+    phis::GuitarParams p;
+    for (const auto& c : cases) {
+        bool ok = true;
+        for (const bool highFirst : { false, true }) { // 届く順番が違っても同じ形になる
+            auto notes = c.notes;
+            if (highFirst)
+                std::reverse(notes.begin(), notes.end());
+            auto g = makeGuitar(p);
+            for (const int n : notes)
+                g.noteOn(n, 0.8f);
+            run(g, 0.01);
+            for (int s = 0; s < 6; ++s) {
+                const auto d = g.fretDisplay(s);
+                const int want = c.frets[static_cast<std::size_t>(s)];
+                ok = ok && d.held == (want >= 0) && (want < 0 || d.fret == want);
+            }
+        }
+        check(ok, c.name);
+    }
+
+    // 前の和音を離すのと次の和音を弾くのが同時でも（届く順番が混ざっていても）、弦は足りる
+    auto g = makeGuitar(p);
+    const auto& a = cases[4].notes;
+    for (const int n : a)
+        g.noteOn(n, 0.8f);
+    run(g, 0.3);
+    for (const int n : a) {
+        g.noteOn(n + 2, 0.8f); // 1 音上のコード
+        g.noteOff(n);
+    }
+    run(g, 0.05);
+    bool moved = true;
+    for (int s = 0; s < 6; ++s)
+        moved = moved && g.fretDisplay(s).held && g.fretDisplay(s).fret == cases[4].frets[static_cast<std::size_t>(s)] + 2;
+    check(moved, "chord change at the same time keeps the shape");
+}
+
 // ブラッシングの和音: 6 弦から順に少しずつ遅れて鳴り、低音弦のほうが大きい
 void testDeadStrum()
 {
@@ -994,6 +1049,7 @@ int main()
     testHum();
     testDeadNote();
     testDeadStrum();
+    testChordStrings();
     testSlide();
     testHarmonics();
     testStringKeyswitch();

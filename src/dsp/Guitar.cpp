@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace phis {
 
@@ -389,6 +390,7 @@ void Guitar::prepare(double sampleRate)
 
 void Guitar::setParams(const GuitarParams& params)
 {
+    flushNotes();
     const bool tele = params.controls.model == GuitarModel::tele;
     const bool modelChanged = params.controls.model != params_.controls.model;
     const bool wheelIsArm = params.wheelIsArm && !tele; // テレのブリッジは固定なので、アームは無い
@@ -610,6 +612,55 @@ int Guitar::chooseString(int midiNote, int nearFret) const
     return best;
 }
 
+std::array<int, Guitar::kMaxChordNotes> Guitar::chooseChordStrings(const std::array<int, kMaxChordNotes>& notes, int count) const
+{
+    // 和音の音を、まとめて弦に割り当てる。1 音ずつ「一番低いフレットの弦」を選ぶと、全弦 5F のような和音では
+    // 6 弦の音が 5 弦の開放へ、5 弦の音が 4 弦の開放へ…とずれていき、最後の音の弦が無くなっていた。
+    // そこで、割り当て方を全部試して、下の「悪さ」の合計が一番小さいものを選ぶ。
+    constexpr int kSkipped = 1000000; // 鳴らせない音がある
+    constexpr int kBusy = 10000;      // 鍵盤を押したままの音の弦を奪う
+    constexpr int kCrossed = 500;     // 高い音のほうが太い弦になる
+    constexpr int kStretch = 100;     // 指の届く幅（4 フレット）を超えた 1 フレットごと
+    constexpr int kHandSpan = 3;      // 4 フレット = 一番低い指と高い指の差が 3
+
+    // 低い音から順に決めていく
+    std::array<int, kMaxChordNotes> order {};
+    for (int i = 0; i < count; ++i)
+        order[static_cast<std::size_t>(i)] = i;
+    std::sort(order.begin(), order.begin() + count, [&](int a, int b) {
+        return notes[static_cast<std::size_t>(a)] < notes[static_cast<std::size_t>(b)];
+    });
+
+    std::array<int, kMaxChordNotes> current {}, best {};
+    current.fill(-1);
+    best.fill(-1);
+    int bestCost = std::numeric_limits<int>::max();
+    // 再帰: i 番目の音の弦を決めて、残りを自分自身に任せる。used は使った弦（1 ビット = 1 本）
+    const auto search = [&](const auto& self, int i, unsigned used, int highest, int low, int high, int cost) -> void {
+        const int stretch = high > 0 ? std::max(0, high - low - kHandSpan) * kStretch : 0;
+        if (cost + stretch >= bestCost)
+            return; // もう負けているので、この先は調べない（悪さは増えるだけ）
+        if (i >= std::min(count, kMaxChordNotes)) {
+            bestCost = cost + stretch;
+            best = current;
+            return;
+        }
+        const auto index = static_cast<std::size_t>(order[static_cast<std::size_t>(i)]);
+        for (int s = 0; s < kNumStrings; ++s) {
+            const int fret = notes[index] - specs_[static_cast<std::size_t>(s)].openNote;
+            if (fret < 0 || fret > kNumFrets || (used >> s & 1u) != 0)
+                continue;
+            const int add = fret + (state_[static_cast<std::size_t>(s)].numHeld > 0 ? kBusy : 0) + (s < highest ? kCrossed : 0);
+            current[index] = s;
+            self(self, i + 1, used | 1u << s, std::max(highest, s), fret > 0 ? std::min(low, fret) : low, std::max(high, fret), cost + add);
+        }
+        current[index] = -1;
+        self(self, i + 1, used, highest, low, high, cost + kSkipped);
+    };
+    search(search, 0, 0u, -1, kNumFrets, 0, 0);
+    return best;
+}
+
 int Guitar::findLegatoString(int midiNote) const
 {
     // 押さえている弦のうち、その弦で出せて、指が届く音程差のもの。
@@ -764,6 +815,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
 {
     // キースイッチ: 音は出さず、これから弾く音の奏法だけを変える（鳴っている音はそのまま）
     if (midiNote >= kKeyswitchFirst && midiNote <= kKeyswitchLast) {
+        flushNotes(); // 先に届いた音は、切り替える前の奏法で弾く
         const int index = midiNote - kKeyswitchFirst;
         if (index < kNumArticulations)
             articulation_ = static_cast<Articulation>(index);
@@ -773,6 +825,66 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
             selectedString_ = midiNote - kKeyswitchString6;
         return;
     }
+    addEvent({ true, midiNote, velocity, channel });
+}
+
+void Guitar::noteOff(int midiNote, int channel)
+{
+    addEvent({ false, midiNote, 0.0f, channel });
+}
+
+void Guitar::addEvent(const NoteEvent& event)
+{
+    // たまっている中で押した鍵盤を、もう離した（とても短い音）→ 押した分を先に鳴らす
+    const bool releasesNew = !event.on && std::any_of(events_.begin(), events_.begin() + numEvents_, [&](const NoteEvent& e) {
+        return e.on && e.midiNote == event.midiNote;
+    });
+    if (releasesNew || numEvents_ == kMaxNoteEvents)
+        flushNotes();
+    events_[static_cast<std::size_t>(numEvents_++)] = event;
+}
+
+void Guitar::flushNotes()
+{
+    if (numEvents_ == 0)
+        return;
+    const int numEvents = numEvents_;
+    numEvents_ = 0;
+    std::array<int, kMaxChordNotes> notes {};
+    int numNotes = 0;
+    for (int i = 0; i < numEvents; ++i)
+        if (const auto& e = events_[static_cast<std::size_t>(i)]; e.on) {
+            if (numNotes < kMaxChordNotes)
+                notes[static_cast<std::size_t>(numNotes)] = e.midiNote;
+            ++numNotes;
+        }
+    // 弦を指定しているときと、弦の決め方が特別な奏法（スライド・ナチュラルハーモニクス）は、届いた順に 1 音ずつ
+    const bool chord = numNotes >= 2 && numNotes <= kMaxChordNotes && params_.stringMode == 0 && selectedString_ < 0
+                    && articulation_ != Articulation::slide && articulation_ != Articulation::harmonic;
+    if (!chord) {
+        for (int i = 0; i < numEvents; ++i) {
+            const auto& e = events_[static_cast<std::size_t>(i)];
+            if (e.on)
+                playNote(e.midiNote, e.velocity, e.channel);
+            else
+                stopNote(e.midiNote);
+        }
+        return;
+    }
+    // 和音: 同じ時刻に離した鍵盤を先に処理する（前の和音の弦が空いてから、次の和音の弦を選ぶ）
+    for (int i = 0; i < numEvents; ++i)
+        if (const auto& e = events_[static_cast<std::size_t>(i)]; !e.on)
+            stopNote(e.midiNote);
+    const auto strings = chooseChordStrings(notes, numNotes);
+    int n = 0;
+    for (int i = 0; i < numEvents; ++i)
+        if (const auto& e = events_[static_cast<std::size_t>(i)]; e.on)
+            if (const int s = strings[static_cast<std::size_t>(n++)]; s >= 0)
+                playNote(e.midiNote, e.velocity, e.channel, s);
+}
+
+void Guitar::playNote(int midiNote, float velocity, int channel, int chordString)
+{
     const bool dead = articulation_ == Articulation::deadNote;
 
     // 時刻は「1 始まり」で覚える（0 = まだ一度も弾いていない）。
@@ -784,7 +896,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     lastNoteOnClock_ = now;
 
     // ---- どの弦で弾くか ----
-    int s = -1;
+    int s = chordString;
     if (params_.stringMode == 1 && channel >= 1 && channel <= kNumStrings) {
         // MIDI チャンネルで指定: ch1 = 1 弦（配列の最後）… ch6 = 6 弦（配列の先頭）
         const int candidate = kNumStrings - channel;
@@ -847,7 +959,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     // ---- ハンマリング / プリング ----
     // 指定された弦（なければ自動で探した弦）を押さえたまま、届く範囲の別の音を弾いたとき
     // ブラッシングは 1 音ずつ弾く奏法なので、つなげない
-    if (params_.autoLegato && !partOfChord && articulation_ == Articulation::normal) {
+    if (params_.autoLegato && !partOfChord && chordString < 0 && articulation_ == Articulation::normal) {
         int legatoString = -1;
         if (s >= 0) {
             const auto& st = state_[static_cast<std::size_t>(s)];
@@ -1094,9 +1206,8 @@ void Guitar::playScheduled()
     }
 }
 
-void Guitar::noteOff(int midiNote, int channel)
+void Guitar::stopNote(int midiNote)
 {
-    (void)channel;
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         auto& st = state_[s];
         // その弦で押さえている音の中から探す
@@ -1150,6 +1261,7 @@ FretDisplay Guitar::fretDisplay(int stringIndex) const
 
 void Guitar::pitchBend(int channel, float value)
 {
+    flushNotes();
     if (params_.wheelIsArm) // アームは全弦に効くので、チャンネルは区別しない
         armWheel_ = std::clamp(value, -1.0f, 1.0f);
     else if (channel >= 1 && channel <= 16)
@@ -1163,6 +1275,7 @@ void Guitar::modWheel(float value)
 
 void Guitar::palmMuteControl(float value)
 {
+    flushNotes();
     palmMuteControl_ = std::clamp(value, 0.0f, 1.0f);
     for (auto& string : strings_) // 鳴っている音にもすぐ効かせる
         string.setPalmMute(palmMute());
@@ -1170,6 +1283,7 @@ void Guitar::palmMuteControl(float value)
 
 void Guitar::sustainPedal(bool down)
 {
+    flushNotes();
     sustain_ = down;
     if (down)
         return;
@@ -1184,6 +1298,7 @@ void Guitar::sustainPedal(bool down)
 
 void Guitar::allNotesOff()
 {
+    flushNotes();
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         stopSlide(static_cast<int>(s));
         cancelWaiting(static_cast<int>(s));
@@ -1205,8 +1320,9 @@ void Guitar::wakeOpenString(int stringIndex)
         sensor.reset();
 }
 
-int Guitar::activeStringCount() const
+int Guitar::activeStringCount()
 {
+    flushNotes();
     int n = 0;
     for (const auto& s : strings_)
         n += s.isActive() ? 1 : 0;
@@ -1374,6 +1490,7 @@ float Guitar::renderHumSample()
 
 void Guitar::render(float* out, int numSamples)
 {
+    flushNotes();
     if (numWaiting_ > 0)
         scheduleStrum();
     for (int i = 0; i < numSamples; ++i) {
