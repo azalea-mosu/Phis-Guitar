@@ -16,7 +16,7 @@ add_library(phis_dsp STATIC
     src/dsp/GuitarString.cpp
     src/dsp/Guitar.cpp
     src/dsp/LinearCircuit.cpp
-    src/dsp/StratCircuit.cpp
+    src/dsp/GuitarCircuit.cpp
 )
 target_include_directories(phis_dsp PUBLIC src)
 

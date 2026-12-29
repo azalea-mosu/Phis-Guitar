@@ -36,6 +36,8 @@ private:
     void timerCallback() override;
 
     static constexpr int kKnobsPerRow = 6;
+    // knobs_ / levelKnobs_ の番号（コンストラクタの defs の並び）。ギターによって使えなくなるもの
+    static constexpr std::size_t kTone1Knob = 7, kTone2Knob = 8, kArmKnob = 16, kArmRangeKnob = 17, kMiddleLevelKnob = 1;
 
     PhisGuitarProcessor& processor_;
     std::array<Knob, 20> knobs_;
@@ -46,7 +48,15 @@ private:
     juce::Label humFreqLabel_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> humFreqAttachment_;
 
-    // ピックアップセレクター（5 択）はドロップダウンで
+    // ギターの種類（ストラト / テレ）
+    juce::ComboBox model_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modelAttachment_;
+    int shownModel_ = -1;  // いま画面に出しているギター（0 = ストラト、1 = テレ、-1 = まだ）
+    void showModel(int model); // そのギターに付いている操作部だけを使えるようにする
+
+    // ピックアップセレクターはドロップダウンで。ストラト（5 択）とテレ（3 択）を同じ場所に置き、片方だけ見せる
+    juce::ComboBox teleSelector_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> teleSelectorAttachment_;
     juce::ComboBox selector_;
     juce::Label selectorLabel_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> selectorAttachment_;

@@ -112,7 +112,7 @@ constexpr double kDeadLossHighDb = 3.5; // 4kHz
 // フレットに当たったときの音量の埋め合わせで、音量を測る時定数 [秒]
 constexpr double kMakeupSec = 0.015;
 constexpr double kHeardHz = 1500.0;       // これより上を重めに数える（放送の音量規格の K 特性と同じ考え方。強さは測って決めた）
-constexpr float kHeardHighBoost = 1.5f;
+// どれだけ重くするかはピックアップによるので、ギター側から渡す（GuitarString.h の setHeardHighBoost）
 
 // 弾き直したとき、前の振動をどれだけ残すか
 constexpr float kRepluckRemain = 0.25f;
@@ -823,13 +823,15 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         // 保持の分から最大値 1 まで、加速しながら強くなる
         return hold + (1.0f - hold) * u * u + p.releaseSnap * std::exp(-d * d);
     };
+    const float fixedShare = std::sqrt(std::max(0.0f, 1.0f - p.noiseJitter * p.noiseJitter)); // 混ぜても雑音の大きさは同じ
+    std::uint32_t fixedNoise = 0x2545F491u;
     for (std::size_t i = 0; i < len; ++i) {
         const auto n = static_cast<std::ptrdiff_t>(i);
         // 符号: 実機の録音（ダウンピッキング）と波形の向きがそろうように、押す向きを決めてある
         excitation_[i] = force(n) - force(n - static_cast<std::ptrdiff_t>(M));
         if (push == 0) // 三角形で静止していた弦を離す: 離す前の分は無く、離した後の矩形だけ
             excitation_[i] = i < M ? -1.0f : 0.0f;
-        excitation_[i] += 0.02f * nextNoise(rng_); // ごくわずかな擦れ
+        excitation_[i] += 0.02f * (p.noiseJitter * nextNoise(rng_) + fixedShare * nextNoise(fixedNoise)); // ごくわずかな擦れ
     }
     // 保持の分だけを別に取っておく（下の強さのシェルフを通さないため）。
     // force(n) - force(n-M) のうち保持が作るのは、離した後 M サンプルの -hold の段差。これも平均を引いておく
@@ -1292,14 +1294,14 @@ float GuitarString::process()
     heard_.write(out);
     const float heard = pick(heard_);
     heardLp_ += heardCoef_ * (heard - heardLp_);
-    const float weighted = heard + kHeardHighBoost * (heard - heardLp_);
+    const float weighted = heard + heardHighBoost_ * (heard - heardLp_);
     power_ += powerSmooth_ * (weighted * weighted - power_);
     if (shadowOn_) {
         const float s = pickupWeight_[0] * quiet + pickupWeight_[1] * h;
         shadowHeard_.write(s);
         const float e = pick(shadowHeard_);
         shadowLp_ += heardCoef_ * (e - shadowLp_);
-        const float w = e + kHeardHighBoost * (e - shadowLp_);
+        const float w = e + heardHighBoost_ * (e - shadowLp_);
         shadowPower_ += powerSmooth_ * (w * w - shadowPower_);
         constexpr float floor = 1.0e-9f; // 消えかけの小さな値どうしの比で暴れないように
         contactMakeup_ = std::clamp(makeupBase_ * std::sqrt((shadowPower_ + floor) / (power_ + floor)), 0.5f, 4.0f);

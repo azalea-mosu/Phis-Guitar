@@ -1,7 +1,8 @@
 // ============================================================================
 // 音量補正の表（src/dsp/LevelTable.h）を作るツール
 //
-//   phis_calibrate_levels src/dsp/LevelTable.h
+//   phis_calibrate_levels src/dsp/LevelTable.h          全部測り直す
+//   phis_calibrate_levels src/dsp/LevelTable.h tele     テレだけ測り直す（ストラトは今の表のまま）
 //
 // 全部の弦・フレット・ベロシティを弾いてラウドネス（耳の感じる音量）を測り、
 // 「同じベロシティならどの音も同じ音量」になるように足し引きする量 [dB] を表にする。
@@ -15,13 +16,14 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 namespace {
 constexpr double kRate = 48000.0;
 constexpr int kOpen[6] = { 40, 45, 50, 55, 59, 64 };
-constexpr int kNumSelectors = 5;           // ピックアップの位置で倍音の拾い方が変わるので、セレクターごとに測る
+constexpr int kNumSelectors = 8;           // ストラト 5 + テレ 3。 ピックアップの位置で倍音の拾い方が変わるので、セレクターごとに測る
 
 // 2 次フィルタ
 struct Biquad {
@@ -55,7 +57,8 @@ double measure(int kind, int string, int column, float velocity, int selector)
 {
     auto g = std::make_unique<phis::Guitar>();
     phis::GuitarParams p;
-    p.controls.selector = selector;
+    p.controls.model = selector > 5 ? phis::GuitarModel::tele : phis::GuitarModel::strat;
+    p.controls.selector = selector > 5 ? selector - 5 : selector;
     p.evenLevels = false; // 補正前の音量を測る
     g->setParams(p);
     g->prepare(kRate);
@@ -84,6 +87,7 @@ int main(int argc, char** argv)
     }
     constexpr int numVelocities = static_cast<int>(phis::kLevelVelocities.size());
     static double level[kNumKinds][kNumSelectors][numVelocities][6][23];
+    const int firstSelector = argc > 2 && std::string_view(argv[2]) == "tele" ? 5 : 0; // これより前は今の表を写す
     // 1 本の弦の 1 つのベロシティを仕事の単位にして、CPU のコア数だけ並行して測る
     std::atomic<int> next { 0 };
     std::vector<std::thread> workers;
@@ -93,7 +97,8 @@ int main(int argc, char** argv)
                 for (int f = 0; f <= phis::Guitar::kNumFrets; ++f) {
                     const int s = job % 6, v = job / 6 % numVelocities, sel = job / 6 / numVelocities % kNumSelectors,
                               kind = job / 6 / numVelocities / kNumSelectors;
-                    level[kind][sel][v][s][f] = measure(kind, s, f, phis::kLevelVelocities[static_cast<std::size_t>(v)], sel + 1);
+                    if (sel >= firstSelector)
+                        level[kind][sel][v][s][f] = measure(kind, s, f, phis::kLevelVelocities[static_cast<std::size_t>(v)], sel + 1);
                 }
         });
     for (auto& w : workers)
@@ -105,7 +110,7 @@ int main(int argc, char** argv)
     std::fprintf(out, "#pragma once\n"
                       "// tools/calibrate_levels.cpp が作る表（手で書き換えない）。\n"
                       "// 同じベロシティならどの音も同じ音量に聞こえるように、弾いた音に足す量 [0.1 dB 単位]。\n"
-                      "// [奏法][セレクター][ベロシティ][弦（0 = 6 弦）][フレット]\n"
+                      "// [奏法][セレクター（0〜4 = ストラト、5〜7 = テレ）][ベロシティ][弦（0 = 6 弦）][フレット]\n"
                       "#include <array>\n\nnamespace phis {\n\n"
                       "inline constexpr std::array<float, %d> kLevelVelocities {", numVelocities);
     for (int v = 0; v < numVelocities; ++v)
@@ -125,11 +130,13 @@ int main(int argc, char** argv)
                         mean += l / (6.0 * 23.0);
                 std::printf("kind %d selector %d velocity %.1f: mean %.1f dB\n", kind, sel + 1, static_cast<double>(phis::kLevelVelocities[static_cast<std::size_t>(v)]), mean);
                 std::fprintf(out, "    {\n");
+                int string = 0;
                 for (const auto& s : level[kind][sel][v]) {
                     std::fprintf(out, "        {");
                     for (int f = 0; f < 23; ++f)
-                        std::fprintf(out, "%s%d", f ? ", " : " ", static_cast<int>(std::lround(10.0 * (mean - s[f]))));
+                        std::fprintf(out, "%s%d", f ? ", " : " ", sel < firstSelector ? phis::kLevelTable[kind][sel][v][string][f] : static_cast<int>(std::lround(10.0 * (mean - s[f]))));
                     std::fprintf(out, " },\n");
+                    ++string;
                 }
                 std::fprintf(out, "    },\n");
             }

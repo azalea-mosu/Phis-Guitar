@@ -34,6 +34,7 @@ struct PluckParams {
     float pluckPosition = 0.13f; // ブリッジからの距離 / 弦長 (0..0.5)
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
     float jitter = 1.0f;         // 弾くたびのばらつきの倍率。節の近くを弾くハーモニクスでは、わずかな位置の差で音量が変わるので 0 にする
+    float noiseJitter = 1.0f;    // 励振に混ぜる小さな雑音のうち、弾くたびに変わる割合（残りは毎回同じ波形）
     float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
     float releaseSnap = 0.0f;    // 離す瞬間の鋭い山の高さ（押す力の最大値に対する倍率。Guitar.cpp の kReleaseSnap）
     float releaseSnapWidth = 1.0f; // 離す瞬間の山の幅の倍率（1 = kReleaseSnapSec。Guitar.cpp の kReleaseSnapWidth）
@@ -119,6 +120,7 @@ public:
     //   beta: ブリッジからの距離 / 振動する長さ（0..1）、gap: 隙間 [ループの波を積分した単位]
     // 弦がフレットより下へ沈もうとしたら、その点で弦を止める（跳ね返らない衝突なので必ずエネルギーが減る）。
     void setListenRatio(float a, float b) { listenRatio_[0] = a; listenRatio_[1] = b; } // 鳴らしているピックアップの位置（音量の埋め合わせに使う）
+    void setHeardHighBoost(float boost) { heardHighBoost_ = boost; } // その音量を比べるとき、1.5kHz より上をどれだけ重く数えるか
     static constexpr int kMaxFretContacts = 8;
     void setFretContacts(const float* beta, const float* gap, int count);
     void setTensionModulation(float coefficient); // 張力変化: Δf/f = 係数 × (波の二乗平均)
@@ -257,6 +259,7 @@ private:
     DelayLine heard_, shadowHeard_; // 埋め合わせる前の出力の履歴（ピックアップの位置で拾う音を作るため）
     float listenRatio_[2] { 0.25f, 0.25f }; // 音量を比べる位置（ブリッジからの距離 / 振動する長さ）。2 つ使うセレクターもある
     bool shadowOn_ = false;
+    float heardHighBoost_ = 1.5f;
     float heardLp_ = 0.0f, shadowLp_ = 0.0f, heardCoef_ = 0.3f; // 高域を重めに数える（耳の感度に近づける）
     float powerSmooth_ = 0.001f;
     float power_ = 0.0f, shadowPower_ = 0.0f; // 音量（2 乗平均）

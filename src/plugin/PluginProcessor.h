@@ -81,7 +81,9 @@ private:
     std::atomic<float>* pluckPosParam_ = nullptr;
     std::atomic<float>* brightnessParam_ = nullptr;
     std::atomic<float>* outputParam_ = nullptr;
+    std::atomic<float>* modelParam_ = nullptr;
     std::atomic<float>* selectorParam_ = nullptr;
+    std::atomic<float>* teleSelectorParam_ = nullptr;
     std::atomic<float>* volumeParam_ = nullptr;
     std::atomic<float>* tone1Param_ = nullptr;
     std::atomic<float>* tone2Param_ = nullptr;

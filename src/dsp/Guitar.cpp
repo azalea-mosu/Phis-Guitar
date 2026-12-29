@@ -157,6 +157,19 @@ constexpr float kBuzzReleaseSec = 0.5f; // 当たりが弱まっていく時定�
 // （48kHz 基準。サンプルレートが違うと積分の足し算の回数が変わるので補正する）
 constexpr float kMmPerUnitAt48k = 0.0115f;
 
+// フレットに当たって減った音量を埋め合わせるとき、高域をどれだけ重く数えるか（[0〜4] = ストラト、[5〜7] = テレの 1〜3）
+constexpr float kHeardHighBoost[8] = { 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 0.2f, -0.3f };
+
+// テレを弾くたびのばらつき（ストラト = 1。noteOn の説明）
+constexpr float kEvenPluckJitter = 0.1f;
+constexpr float kEvenPluckNoise = 0.05f;
+
+// テレのピックアップの出力 [dB]。ストラトの同じ位置のピックアップと比べた値。[ブリッジ, ミドル（無い）, ネック]
+// 起電力は巻き数に、インダクタンスは巻き数の 2 乗に比例するので、√(L / ストラトの 2.25H) で見積もると +2.3 / +0.3 dB。
+// そのままだと、カバーで高域が減るネックがブリッジより 7.6dB も小さく聞こえた（ストラトは 3dB）。
+// 実際はピックアップの高さで釣り合いを取るので、ブリッジを 1.3dB 下げ、ネックを 2.2dB 上げて差を約 4dB にした（推定値）
+constexpr float kTelePickupDb[3] = { 1.0f, 0.0f, 2.5f };
+
 // 張力変化の強さ: 6 弦開放を最強で弾いた直後に約 +10 セントになるよう合わせた値
 constexpr float kTensionScale = 0.095f;
 // 弦ごとの「モデルの振れ幅の単位」の違い（6 弦を 1 とした、同じ単位あたりの実際の振れ幅）。
@@ -369,11 +382,20 @@ void Guitar::prepare(double sampleRate)
 
 void Guitar::setParams(const GuitarParams& params)
 {
-    if (params.wheelIsArm != params_.wheelIsArm) { // 使い道を切り替えたら、前の使い道に残った分は戻す
+    const bool tele = params.controls.model == GuitarModel::tele;
+    const bool modelChanged = params.controls.model != params_.controls.model;
+    const bool wheelIsArm = params.wheelIsArm && !tele; // テレのブリッジは固定なので、アームは無い
+    if (wheelIsArm != params_.wheelIsArm) { // 使い道を切り替えたら、前の使い道に残った分は戻す
         channelBend_.fill(0.0f);
         armWheel_ = 0.0f;
     }
     params_ = params;
+    params_.wheelIsArm = wheelIsArm;
+    if (tele)
+        params_.arm = 0.0f;
+    if (modelChanged) // 鳴っている弦も、新しいギターのピックアップの位置で聞く
+        for (int s = 0; s < kNumStrings; ++s)
+            setPickupGeometry(s, state_[static_cast<std::size_t>(s)].fret);
     magnetic_.heightMm = params_.pickupHeightMm;
     circuit_.setControls(params_.controls);
     // フレットとの隙間（Fret Buzz 0 は当たらない、0→1 で 0.65mm → 0.065mm）。
@@ -389,7 +411,7 @@ void Guitar::setParams(const GuitarParams& params)
     }
     for (std::size_t s = 0; s < strings_.size(); ++s)
         for (std::size_t k = 0; k < kNumPickups; ++k) // dB → 倍率: 10^(dB/20)
-            sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k]) / 20.0f);
+            sensorGain_[s][k] = std::pow(10.0f, (params_.stringLevelDb[s] + params_.pickupLevelDb[k] + (tele ? kTelePickupDb[k] : 0.0f)) / 20.0f);
     // 1 サンプルあたりの式  v_b += (1/m)·力  の 1/m。2·(1/m)/ω = 82Hz での割合 になるように決める（ω はサンプルあたり）
     bridgeInvMass_ = static_cast<float>(kBridgeCouplingAt82Hz * kPi * midiToHz(specs_[0].openNote) / sampleRate_)
                    * std::clamp(params_.sympathetic, 0.0f, 2.0f);
@@ -452,11 +474,17 @@ constexpr double kOpenPickScale[6]    = { 1.0, 0.7, 1.0, 1.0, 1.0, 1.0 }; // 開
 // 音量をそろえる倍率。表（LevelTable.h）をベロシティの方向に直線でつないで読む。
 // 弾く強さを変えると振動の大きさで音色（張力、フレットへの当たり、磁気のひずみ）まで変わるので、
 // 弦の振動には手を付けず、ピックアップから出た後の大きさだけを変える。
+int Guitar::levelTableSelector() const
+{
+    const auto& c = params_.controls;
+    return (c.model == GuitarModel::tele ? 5 : 0) + std::clamp(c.selector, 1, c.numSelectorPositions()) - 1;
+}
+
 float Guitar::evenLevel(int kind, int stringIndex, int column, float velocity) const
 {
     if (!params_.evenLevels)
         return 1.0f;
-    const auto& table = kLevelTable[kind][std::clamp(params_.controls.selector, 1, 5) - 1];
+    const auto& table = kLevelTable[kind][levelTableSelector()];
     const auto at = [&](std::size_t v) { return 0.1f * static_cast<float>(table[v][stringIndex][std::clamp(column, 0, kNumFrets)]); };
     std::size_t hi = 1;
     while (hi + 1 < kLevelVelocities.size() && kLevelVelocities[hi] < velocity)
@@ -495,7 +523,7 @@ float Guitar::inharmonicityFor(int stringIndex, int fret) const
     return static_cast<float>(b);
 }
 
-void Guitar::setFretGeometry(int stringIndex, int fret)
+void Guitar::setPickupGeometry(int stringIndex, int fret)
 {
     // ---- ピックアップが弦のどこを見ているか ----
     // 位置 x の速度 = (ブリッジへ向かう波) + (ブリッジで反転して戻ってきた波)。
@@ -507,15 +535,24 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
     const auto si = static_cast<std::size_t>(stringIndex);
     const double vibratingLength = kScaleLengthM * 1000.0 * std::pow(2.0, -fret / 12.0); // mm
     state_[si].maxPickupRatio = 0.0f;
+    const auto& distance = params_.controls.model == GuitarModel::tele ? kTelePickupMm[si] : kStratPickupMm[si];
     for (std::size_t k = 0; k < kNumPickups; ++k) {
-        state_[si].pickupRatio[k] = static_cast<float>(kPickupDistanceMm[si][k] / vibratingLength);
+        state_[si].pickupRatio[k] = static_cast<float>(distance[k] / vibratingLength);
         state_[si].maxPickupRatio = std::max(state_[si].maxPickupRatio, state_[si].pickupRatio[k]);
     }
 
     // 音量の埋め合わせは、いま鳴らしているピックアップで聞こえる音量で比べる
-    static constexpr std::size_t kListen[5][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 2 }, { 2, 2 } };
-    const auto& listen = kListen[std::clamp(params_.controls.selector, 1, 5) - 1];
+    static constexpr std::size_t kListen[8][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 2 }, { 2, 2 }, // ストラト
+                                                   { 0, 0 }, { 0, 2 }, { 2, 2 } };                   // テレ
+    const auto& listen = kListen[levelTableSelector()];
     strings_[si].setListenRatio(state_[si].pickupRatio[listen[0]], state_[si].pickupRatio[listen[1]]);
+    strings_[si].setHeardHighBoost(kHeardHighBoost[levelTableSelector()]);
+}
+
+void Guitar::setFretGeometry(int stringIndex, int fret)
+{
+    const auto si = static_cast<std::size_t>(stringIndex);
+    setPickupGeometry(stringIndex, fret);
 
     // ---- フレットへの当たり ----
     // Fret Buzz つまみ（0 = 当たらない、標準 0.65）で隙間を狭める（弦高を下げたのと同じ）
@@ -889,6 +926,12 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         p.jitter = 0.0f; // 音量まで揺れてしまう奏法（スライドは、出発点の揺れが着いた後まで残る）
     else if (dead)
         p.jitter = 0.3f;
+    else if (params_.controls.model == GuitarModel::tele) {
+        // 強く弾くと弦がフレットに当たる。当たり方はわずかな違いで大きく変わるので、いつものばらつきのままだと
+        // 同じ強さで弾いても音量が最大 1dB 揺れた（弱く弾いても 0.4dB）。0.3dB 以下にするための値
+        p.jitter = kEvenPluckJitter;
+        p.noiseJitter = kEvenPluckNoise;
+    }
     if (fret > 0)
         p.level = std::pow(10.0f, (dead ? kDeadPluckLevelDb[si] : kFrettedPluckLevelDb[si]) / 20.0f);
 

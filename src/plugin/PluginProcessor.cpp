@@ -11,7 +11,9 @@ constexpr const char* stiffness = "stiffness";
 constexpr const char* pluckPos = "pluckPos";
 constexpr const char* brightness = "brightness";
 constexpr const char* output = "output";
+constexpr const char* model = "model";
 constexpr const char* selector = "selector";
+constexpr const char* teleSelector = "teleSelector";
 constexpr const char* volume = "volume";
 constexpr const char* tone1 = "tone1";
 constexpr const char* tone2 = "tone2";
@@ -47,7 +49,9 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     pluckPosParam_ = apvts.getRawParameterValue(ids::pluckPos);
     brightnessParam_ = apvts.getRawParameterValue(ids::brightness);
     outputParam_ = apvts.getRawParameterValue(ids::output);
+    modelParam_ = apvts.getRawParameterValue(ids::model);
     selectorParam_ = apvts.getRawParameterValue(ids::selector);
+    teleSelectorParam_ = apvts.getRawParameterValue(ids::teleSelector);
     volumeParam_ = apvts.getRawParameterValue(ids::volume);
     tone1Param_ = apvts.getRawParameterValue(ids::tone1);
     tone2Param_ = apvts.getRawParameterValue(ids::tone2);
@@ -102,17 +106,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
         ParameterID { ids::brightness, 1 }, "Pick Brightness",
         NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
 
-    // ---- ピックアップと回路（実機のストラトと同じ操作部） ----
+    // ---- ピックアップと回路（実機と同じ操作部） ----
     // AudioParameterChoice: 選択肢から 1 つを選ぶパラメータ。値は 0 始まりの番号
     layout.add(std::make_unique<AudioParameterChoice>(
         ParameterID { ids::selector, 1 }, "Pickup",
         StringArray { "1: Bridge", "2: Bridge + Middle", "3: Middle", "4: Middle + Neck", "5: Neck" }, 4));
+    // ギターの種類。最初の値はストラトなので、これが無かった頃に保存したプロジェクトの音は変わらない
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::model, 1 }, "Guitar", StringArray { "Stratocaster", "Telecaster" }, 0));
+    // テレのセレクターは別のパラメータにする（数が違うので、共用すると切り替えたときに位置がずれる）
+    layout.add(std::make_unique<AudioParameterChoice>(
+        ParameterID { ids::teleSelector, 1 }, "Pickup (Tele)",
+        StringArray { "1: Bridge", "2: Bridge + Neck", "3: Neck" }, 0));
 
     // ボリュームとトーンは実機のつまみと同じ 0〜10 表記
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::volume, 1 }, "Volume", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
     layout.add(std::make_unique<AudioParameterFloat>(
-        ParameterID { ids::tone1, 1 }, "Tone 1 (Neck)", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
+        ParameterID { ids::tone1, 1 }, "Tone 1 (Neck) / Tele Tone", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::tone2, 1 }, "Tone 2 (Mid/Bridge)", NormalisableRange<float>(0.0f, 10.0f, 0.01f), 10.0f));
 
@@ -278,7 +289,9 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.pluckPosition = pluckPosParam_->load();
     params.brightness = brightnessParam_->load();
     params.pickupHeightMm = pickupHeightParam_->load();
-    params.controls.selector = static_cast<int>(selectorParam_->load()) + 1; // 0 始まり → 1〜5
+    const bool tele = modelParam_->load() > 0.5f;
+    params.controls.model = tele ? phis::GuitarModel::tele : phis::GuitarModel::strat;
+    params.controls.selector = static_cast<int>((tele ? teleSelectorParam_ : selectorParam_)->load()) + 1; // 0 始まり → 1〜5（テレは 1〜3）
     params.controls.volume = volumeParam_->load() / 10.0f;
     params.controls.tone1 = tone1Param_->load() / 10.0f;
     params.controls.tone2 = tone2Param_->load() / 10.0f;

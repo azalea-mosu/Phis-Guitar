@@ -4,7 +4,7 @@
 
 ```
 弦の振動 ──► ピックアップの位置（櫛形フィルタ）──► 磁気（非線形）──► 回路（コイル、ポット、ケーブル）──► 出力
-   GuitarString        Guitar::render              MagneticPickup        StratCircuit / LinearCircuit
+   GuitarString        Guitar::render              MagneticPickup        GuitarCircuit / LinearCircuit
 ```
 
 出力は「ケーブルの先の電圧」で、**0 dBFS = 2.5V** としている。はじめは 1V だったが、強い音の弾いた瞬間を実機に合わせて大きくした結果、最大の強さで 0 dBFS を 10dB 超えるようになった。リミッターで抑えると弾いた瞬間の形が変わるので、全体を一律に下げた（`Guitar::kOutputTrim`）。
@@ -113,7 +113,7 @@ H = 1 / { (1 + R1·Y_B)(1 + Z_p·Y_A) + Z_p·Y_B }
 - インダクタンスが実質半分になり、共振が上がる（明るく軽い音になる）
 - 2 つのピックアップで位相のずれた信号が混ざり、ハーフトーン特有の「鈴鳴り」の櫛形の特性になる
 
-切り替え時は、新旧 2 つの回路を 10ms かけてクロスフェードする（`StratCircuit::setControls`）。
+切り替え時は、新旧 2 つの回路を 10ms かけてクロスフェードする（`GuitarCircuit::setControls`）。
 
 ---
 

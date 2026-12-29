@@ -790,7 +790,9 @@ void testPeakLevel()
     std::printf("peak level at full velocity\n");
     // 測定で一番大きかった条件（ブリッジ PU、低いフレット）を、弦と奏法を変えて確かめる
     const int open[6] = { 40, 45, 50, 55, 59, 64 };
+    for (const auto model : { phis::GuitarModel::strat, phis::GuitarModel::tele }) {
     phis::GuitarParams p;
+    p.controls.model = model;
     p.controls.selector = 1;
     double worst = -200.0;
     for (const int articulation : { 0, 1, 4 }) { // 通常、ブラッシング、ピッキングハーモニクス
@@ -812,6 +814,85 @@ void testPeakLevel()
     std::printf("    loudest single note: %.1f dBFS\n", worst);
     check(worst < -0.1, "no single note exceeds -0.1 dBFS");
     check(worst > -6.0, "and the headroom is not wasted");
+    }
+}
+
+// テレキャスター: ストラトと違う音で、音量はそろい、アームは効かない
+void testTelecaster()
+{
+    std::printf("Telecaster\n");
+    const int open[6] = { 40, 45, 50, 55, 59, 64 };
+    phis::GuitarParams tele;
+    tele.controls.model = phis::GuitarModel::tele;
+    for (int selector = 1; selector <= 3; ++selector) {
+        tele.controls.selector = selector;
+        double low = 1e9, high = -1e9;
+        for (int s = 0; s < 6; ++s)
+            for (const int fret : { 0, 5, 12 }) {
+                auto g = makeGuitar(tele);
+                g.noteOn(29 + s, 1.0f);
+                g.noteOn(open[s] + fret, 0.8f);
+                std::vector<float> x;
+                run(g, 0.41, &x);
+                low = std::min(low, loudness(x, 0));
+                high = std::max(high, loudness(x, 0));
+            }
+        std::printf("    selector %d: %.2f dB between notes\n", selector, high - low);
+        check(high - low < 1.5, "all notes are equally loud");
+    }
+
+    // 最大の強さで連打しても、音量の揺れは 0.3dB 以下（フレットへの当たり方で一番揺れやすかった音）
+    tele.controls.selector = 3;
+    for (const auto& [string, fret] : { std::pair { 1, 6 }, std::pair { 3, 1 }, std::pair { 3, 8 }, std::pair { 4, 0 } }) {
+        auto g = makeGuitar(tele);
+        g.noteOn(29 + string, 1.0f);
+        double low = 1e9, high = -1e9;
+        for (int i = 0; i < 6; ++i) {
+            std::vector<float> x;
+            g.noteOn(open[string] + fret, 1.0f);
+            run(g, 0.41, &x);
+            low = std::min(low, loudness(x, 0));
+            high = std::max(high, loudness(x, 0));
+            g.noteOff(open[string] + fret);
+            run(g, 0.2, nullptr);
+        }
+        std::printf("    string %d fret %d: %.2f dB between repeats\n", 6 - string, fret, high - low);
+        check(high - low < 0.3, "repeats at full velocity are equally loud");
+    }
+
+    const auto play = [](const phis::GuitarParams& p, float wheel) {
+        auto g = makeGuitar(p);
+        g.pitchBend(1, wheel);
+        g.noteOn(57, 0.8f);
+        std::vector<float> x;
+        run(g, 0.5, &x);
+        return x;
+    };
+    tele.controls.selector = 1;
+    const auto plain = play(tele, 0.0f);
+    auto withArm = tele;
+    withArm.arm = -1.0f;
+    check(play(withArm, 0.0f) == plain, "the arm does nothing (fixed bridge)");
+    withArm = tele;
+    withArm.wheelIsArm = true;
+    check(play(withArm, 1.0f) == play(tele, 1.0f), "the pitch wheel always bends");
+
+    // 弾いている途中でギターを切り替えても、音が途切れたり跳ねたりしない
+    phis::GuitarParams strat;
+    strat.controls.selector = 1;
+    auto g = makeGuitar(strat);
+    g.noteOn(45, 0.8f);
+    std::vector<float> x;
+    run(g, 0.5, &x);
+    g.setParams(tele);
+    run(g, 0.5, &x);
+    const auto peak = [&](double from, double to) {
+        float m = 0.0f;
+        for (auto i = static_cast<std::size_t>(from * kFs); i < static_cast<std::size_t>(to * kFs); ++i)
+            m = std::max(m, std::abs(x[i]));
+        return m;
+    };
+    check(peak(0.5, 0.52) < 1.5f * peak(0.4, 0.5) && peak(0.6, 0.7) > 0.3f * peak(0.4, 0.5), "switching guitars while playing is smooth");
 }
 
 int main()
@@ -830,6 +911,7 @@ int main()
     testArm();
     testEvenLevel();
     testPeakLevel();
+    testTelecaster();
     testFingerNoise();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

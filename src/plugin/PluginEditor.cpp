@@ -64,6 +64,16 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
             processor_.apvts, levelDefs[i].id, k.slider);
     }
 
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("model")))
+        model_.addItemList(choice->choices, 1);
+    addAndMakeVisible(model_);
+    modelAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor_.apvts, "model", model_);
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("teleSelector")))
+        teleSelector_.addItemList(choice->choices, 1);
+    addChildComponent(teleSelector_);
+    teleSelectorAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processor_.apvts, "teleSelector", teleSelector_);
+
     // ComboBox の項目はパラメータの選択肢から作る（ID は 1 始まり）
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(processor_.apvts.getParameter("selector")))
         selector_.addItemList(choice->choices, 1);
@@ -147,8 +157,30 @@ void PhisGuitarEditor::pressKeyswitch(int index)
     processor_.keyboardState.noteOff(1, note, 0.0f);
 }
 
+void PhisGuitarEditor::showModel(int model)
+{
+    if (model == shownModel_)
+        return;
+    shownModel_ = model;
+    const bool tele = model == 1;
+    selector_.setVisible(!tele);
+    teleSelector_.setVisible(tele);
+    const auto enable = [](Knob& k, bool on) {
+        k.slider.setEnabled(on);
+        k.slider.setAlpha(on ? 1.0f : 0.3f);
+        k.label.setAlpha(on ? 1.0f : 0.3f);
+    };
+    knobs_[kTone1Knob].label.setText(tele ? "Tone" : "Tone 1 (Neck)", juce::dontSendNotification);
+    enable(knobs_[kTone2Knob], !tele);          // テレのトーンは 1 つ
+    enable(knobs_[kArmKnob], !tele);            // テレのブリッジは固定なので、アームは無い
+    enable(knobs_[kArmRangeKnob], !tele);
+    enable(levelKnobs_[kMiddleLevelKnob], !tele); // ミドルピックアップも無い
+    wheelMode_.setEnabled(!tele);
+}
+
 void PhisGuitarEditor::timerCallback()
 {
+    showModel(model_.getSelectedItemIndex());
     const int articulation = processor_.currentArticulation.load();
     const int string = processor_.currentString.load(); // -1 = 自動（最後のボタン）
     const int stringButton = string < 0 ? kNumKeyswitches - 1 : phis::Guitar::kNumArticulations + string;
@@ -162,14 +194,16 @@ void PhisGuitarEditor::paint(juce::Graphics& g)
     g.fillAll(juce::Colour(0xff1e1f22));
     g.setColour(juce::Colours::white);
     g.setFont(18.0f);
-    g.drawText("Phis Guitar  -  Strat (prototype)", getLocalBounds().removeFromTop(32),
+    g.drawText("Phis Guitar", getLocalBounds().removeFromTop(32),
                juce::Justification::centred);
 }
 
 void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
-    keyMapButton_.setBounds(area.removeFromTop(32).removeFromRight(110).reduced(8, 4)); // タイトルの右端
+    auto title = area.removeFromTop(32);
+    keyMapButton_.setBounds(title.removeFromRight(110).reduced(8, 4)); // タイトルの右端
+    model_.setBounds(title.removeFromLeft(160).reduced(6, 4));         // 左端: ギターの種類
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい
 
@@ -215,6 +249,7 @@ void PhisGuitarEditor::resized()
     auto selectorCell = middle.removeFromLeft(w).reduced(6);
     selectorLabel_.setBounds(selectorCell.removeFromTop(20));
     selector_.setBounds(selectorCell.withSizeKeepingCentre(selectorCell.getWidth(), 26));
+    teleSelector_.setBounds(selector_.getBounds());
     for (std::size_t i = kKnobsPerRow; i < 2 * kKnobsPerRow - 1; ++i)
         placeKnob(knobs_[i], middle.removeFromLeft(w));
 

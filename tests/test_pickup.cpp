@@ -1,7 +1,7 @@
 // ============================================================================
 // ピックアップと回路のテスト
 //
-//   1. 回路シミュレータ（LinearCircuit + StratCircuit）の周波数特性が、
+//   1. 回路シミュレータ（LinearCircuit + GuitarCircuit）の周波数特性が、
 //      複素インピーダンスで手計算した理論値と一致するか
 //   2. トーンを絞ると高域が減るか、ケーブル容量で共振周波数が下がるか
 //   3. ピックアップ位置による音色: 低い倍音 (1〜3) の比率が ネック > ミドル > ブリッジ
@@ -9,7 +9,7 @@
 // ============================================================================
 
 #include "dsp/Guitar.h"
-#include "dsp/StratCircuit.h"
+#include "dsp/GuitarCircuit.h"
 
 #include <cmath>
 #include <complex>
@@ -24,18 +24,30 @@ using cd = std::complex<double>;
 // ネックピックアップ単独 (セレクター 5) の理論的な伝達関数 = 出力電圧 / 起電力
 //   H = 1 / { (1 + R1·Y_B)(1 + Z_p·Y_A) + Z_p·Y_B }
 // 導出は docs/learning/03-pickup-and-circuit.md を参照
+// 計測器につないだときのピックアップ単体の応答 [dB]（負荷: 470pF と 200kΩ。測定報告と同じ条件）
+double loadedCoilDb(const phis::PickupSpec& coil, double f)
+{
+    const cd s(0.0, 2.0 * kPi * f);
+    const cd zL = s * coil.inductance;
+    const cd Zp = coil.resistance + zL * coil.eddyResistance / (zL + coil.eddyResistance);
+    const cd Y = s * (coil.capacitance + 470e-12) + 1.0 / 200e3;
+    const cd cover = coil.coverHz > 0.0 ? 1.0 / cd(1.0, f / coil.coverHz) : cd(1.0);
+    return 20.0 * std::log10(std::abs(cover / (1.0 + Zp * Y)));
+}
+
 cd analyticNeck(double f, double volume, double tone, double cablePf)
 {
-    using E = phis::StratElectrical;
+    using E = phis::CircuitSpec;
+    const auto& coil = phis::kStratSpec.pickups[2];
     const cd s(0.0, 2.0 * kPi * f);
     const double a = E::audioTaper(volume);
     const double R1 = std::max(E::kVolumePot * (1.0 - a), E::kMinResistance);
     const double R2 = std::max(E::kVolumePot * a, E::kMinResistance);
     const double Rt = std::max(E::kTonePot * E::audioTaper(tone), E::kMinResistance);
 
-    const cd zL = s * E::kCoilInductance;
-    const cd Zp = E::kCoilResistance + zL * E::kEddyResistance / (zL + E::kEddyResistance);
-    const cd YA = s * E::kCoilCapacitance + 1.0 / (Rt + 1.0 / (s * E::kToneCap));
+    const cd zL = s * coil.inductance;
+    const cd Zp = coil.resistance + zL * coil.eddyResistance / (zL + coil.eddyResistance);
+    const cd YA = s * coil.capacitance + 1.0 / (Rt + 1.0 / (s * phis::kStratSpec.toneCap));
     const cd YB = 1.0 / R2 + s * (cablePf * 1e-12) + 1.0 / E::kLoadResistance;
     return 1.0 / ((1.0 + R1 * YB) * (1.0 + Zp * YA) + Zp * YB);
 }
@@ -43,8 +55,8 @@ cd analyticNeck(double f, double volume, double tone, double cablePf)
 // シミュレータに正弦波の起電力を入れ、定常状態の振幅比を測る
 double simulatedNeckDb(double fs, double f, double volume, double tone, double cablePf)
 {
-    phis::StratCircuit c;
-    phis::StratControls ctl;
+    phis::GuitarCircuit c;
+    phis::CircuitControls ctl;
     ctl.selector = 5;
     ctl.volume = static_cast<float>(volume);
     ctl.tone1 = static_cast<float>(tone);
@@ -166,6 +178,28 @@ int main()
     }
     check(db(analyticNeck(5000.0, 1.0, 0.0, 400.0)) < db(analyticNeck(5000.0, 1.0, 1.0, 400.0)) - 10.0,
           "tone at 0 should cut 5kHz by more than 10 dB");
+
+    // ---- 2b. テレキャスターのピックアップが、公開されている測定の報告と合うか ----
+    std::printf("\nTelecaster pickups, loaded with 470pF / 200k:\n");
+    {
+        double bridgeHz = 0.0, bridgeTop = -1e9, neckTop = -1e9, neckCutoff = 0.0;
+        const auto& bridge = phis::kTeleSpec.pickups[0];
+        const auto& neck = phis::kTeleSpec.pickups[2];
+        for (double f = 100.0; f < 15000.0; f *= 1.002) {
+            const double b = loadedCoilDb(bridge, f) - loadedCoilDb(bridge, 100.0);
+            const double n = loadedCoilDb(neck, f) - loadedCoilDb(neck, 100.0);
+            if (b > bridgeTop) {
+                bridgeTop = b;
+                bridgeHz = f;
+            }
+            neckTop = std::max(neckTop, n);
+            if (n > -3.0)
+                neckCutoff = f;
+        }
+        std::printf("  bridge: peak %.0f Hz %+.1f dB   neck: peak %+.1f dB, -3 dB at %.0f Hz\n", bridgeHz, bridgeTop, neckTop, neckCutoff);
+        check(bridgeHz > 2600.0 && bridgeHz < 3100.0 && bridgeTop > 1.0, "Tele bridge should peak near 2.8 kHz");
+        check(neckTop < 0.3 && neckCutoff > 2900.0 && neckCutoff < 3500.0, "covered Tele neck should have no peak and roll off near 3.2 kHz");
+    }
 
     // ---- 3. ピックアップ位置と音色 -----------------------------------------
     // 位置による櫛形フィルタは、高域では平均するとどの位置もほぼ同じエネルギーになる。

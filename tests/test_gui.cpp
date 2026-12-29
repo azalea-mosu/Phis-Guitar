@@ -19,12 +19,13 @@ juce::String describe(const juce::Component& c)
         text = "label " + label->getText();
     return text + " [" + c.getBounds().toString() + "]";
 }
-} // namespace
-
-int main(int argc, char** argv)
+// 1 つのギターの画面を調べて、失敗の数を返す。imagePath が空でなければ画像も書き出す
+int testModel(int model, const juce::String& imagePath)
 {
-    juce::ScopedJuceInitialiser_GUI init;
+    std::printf("%s\n", model == 0 ? "Stratocaster" : "Telecaster");
     PhisGuitarProcessor processor;
+    auto* parameter = processor.apvts.getParameter("model");
+    parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(model)));
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
 
     int failures = 0, buttons = 0;
@@ -53,9 +54,9 @@ int main(int argc, char** argv)
         ++failures;
     }
 
-    if (argc > 1) {
+    if (imagePath.isNotEmpty()) {
         const auto image = editor->createComponentSnapshot(editor->getLocalBounds());
-        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1]));
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(imagePath);
         file.deleteFile();
         juce::FileOutputStream out(file);
         if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream(image, out)) {
@@ -63,6 +64,15 @@ int main(int argc, char** argv)
             ++failures;
         }
     }
+    return failures;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    const auto path = argc > 1 ? juce::String::fromUTF8(argv[1]) : juce::String();
+    const int failures = testModel(0, path) + testModel(1, path.isEmpty() ? path : path.replace(".png", "_tele.png"));
     std::printf(failures == 0 ? "PASS\n" : "FAIL (%d failures)\n", failures);
     return failures == 0 ? 0 : 1;
 }

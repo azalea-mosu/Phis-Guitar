@@ -14,7 +14,7 @@
 
 #include "GuitarString.h"
 #include "MagneticPickup.h"
-#include "StratCircuit.h"
+#include "GuitarCircuit.h"
 
 #include <algorithm>
 #include <array>
@@ -40,7 +40,7 @@ struct GuitarParams {
     float brightness = 0.5f;
 
     // ---- ピックアップと回路 ----
-    StratControls controls;       // セレクター、ボリューム、トーン、ケーブル
+    CircuitControls controls;       // セレクター、ボリューム、トーン、ケーブル
     float pickupHeightMm = 2.5f;  // 弦とポールピースの距離
     // ピックアップごとの出力 [dB]（巻き数・高さの違い）。[ブリッジ, ミドル, ネック]
     // 実機: 全弦平均の音量はネック基準でミドル -0.8dB、ブリッジ -1.4dB。ブリッジは振幅が小さい場所なので
@@ -170,6 +170,7 @@ private:
     float pickPositionFor(int stringIndex, int fret) const;
     void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
     void setFretGeometry(int stringIndex, int fret);
+    void setPickupGeometry(int stringIndex, int fret); // そのうち、ピックアップが見ている位置だけ
     // ハーモニクスの弾き方: どの弦の何フレットを押さえ（0 = 開放）、何番目の倍音を鳴らすか
     struct HarmonicChoice {
         int string = -1;
@@ -202,7 +203,7 @@ private:
 
     // ピックアップ中心までのブリッジ（サドル）からの距離 [mm]。[弦][ピックアップ]
     // ブリッジ側は斜めに付いていて、高音弦ほどブリッジに近い。概算値。
-    static constexpr double kPickupDistanceMm[kNumStrings][kNumPickups] = {
+    static constexpr double kStratPickupMm[kNumStrings][kNumPickups] = {
         { 47.0, 99.0, 158.0 }, // 6 弦
         { 45.0, 99.0, 158.0 },
         { 43.0, 99.0, 158.0 },
@@ -210,12 +211,23 @@ private:
         { 39.0, 99.0, 158.0 },
         { 37.0, 99.0, 158.0 }, // 1 弦
     };
+    // テレキャスター。ブリッジ側はストラトよりさらに斜めで、実物を測った報告の 6 弦 54mm・1 弦 35mm の間を直線でつないだ。
+    // ネック側は公表値が無いので、指板の端（22F の少し先、ブリッジから約 185mm）から 1/2 インチあけて
+    // 幅 19mm のピックアップが付くとして計算した。ミドルは無い（値は使わない）
+    static constexpr double kTelePickupMm[kNumStrings][kNumPickups] = {
+        { 54.0, 99.0, 163.0 }, // 6 弦
+        { 50.2, 99.0, 163.0 },
+        { 46.4, 99.0, 163.0 },
+        { 42.6, 99.0, 163.0 },
+        { 38.8, 99.0, 163.0 },
+        { 35.0, 99.0, 163.0 }, // 1 弦
+    };
 
     std::array<GuitarString, kNumStrings> strings_;
     std::array<StringState, kNumStrings> state_ {};
     std::array<std::array<MagneticPickup, kNumPickups>, kNumStrings> sensors_ {};
     MagneticParams magnetic_;
-    StratCircuit circuit_;
+    GuitarCircuit circuit_;
 
     GuitarParams params_;
     std::array<std::array<float, kNumPickups>, kNumStrings> sensorGain_ {};
@@ -257,6 +269,7 @@ private:
     } squeak_;
     // kind: 0 = 通常、1 = ブラッシング、2 = ナチュラルハーモニクス、3 = ピッキングハーモニクス
     // column: フレット（ナチュラルハーモニクスだけは「開放弦より何半音高いか - 12」）
+    int levelTableSelector() const; // 音量補正の表の、セレクターの列（0〜4 = ストラト、5〜7 = テレ）
     float evenLevel(int kind, int stringIndex, int column, float velocity) const;
     void moveHand(int fret, bool partOfChord, bool audible);
     void startSqueak(int stringIndex, float distanceM, float durationSec);
