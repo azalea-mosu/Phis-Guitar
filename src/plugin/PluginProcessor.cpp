@@ -220,6 +220,7 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
     //   ノート         → 弦とフレット（チャンネルはベンドの適用先 / 弦指定モードで使う）
     //   ピッチベンド   → チョーキング（チャンネルごと）。Pitch Wheel を Arm にするとアーム（全弦）
     //   CC1  (モジュレーション) → ビブラートの深さ
+    //   CC2  (ブレス) → パームミュートの深さ（つまみと比べて大きいほうが効く）
     //   CC64 (サステインペダル) → レットリング
     //   C0〜B0 のノート → キースイッチ（奏法と弦の切り替え。phis::Guitar::noteOn の中で判断する）
     const int ch = m.getChannel();
@@ -231,6 +232,8 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
         guitar_.pitchBend(ch, static_cast<float>(m.getPitchWheelValue() - 8192) / 8192.0f);
     else if (m.isControllerOfType(1))
         guitar_.modWheel(static_cast<float>(m.getControllerValue()) / 127.0f);
+    else if (m.isControllerOfType(2))
+        guitar_.palmMuteControl(static_cast<float>(m.getControllerValue()) / 127.0f);
     else if (m.isSustainPedalOn())
         guitar_.sustainPedal(true);
     else if (m.isSustainPedalOff())
@@ -308,23 +311,23 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     // イベントとイベントの間を区切ってレンダリングし、境目で MIDI を処理する。
     const int numSamples = buffer.getNumSamples();
     const int keyswitchWindow = static_cast<int>(0.005 * getSampleRate()); // 5ms
-    const auto isKeyswitch = [](const juce::MidiMessage& m) {
-        return m.isNoteOn() && m.getNoteNumber() >= phis::Guitar::kKeyswitchFirst && m.getNoteNumber() <= phis::Guitar::kKeyswitchLast;
+    const auto isSwitch = [](const juce::MidiMessage& m) { // 奏法を変えるもの: キースイッチとパームミュート
+        return m.isControllerOfType(2) || (m.isNoteOn() && m.getNoteNumber() >= phis::Guitar::kKeyswitchFirst && m.getNoteNumber() <= phis::Guitar::kKeyswitchLast);
     };
     int pos = 0;
     for (const auto metadata : midi) {
         const int eventPos = std::clamp(metadata.samplePosition, 0, numSamples);
         renderRange(buffer, pos, eventPos);
         pos = eventPos;
-        // キースイッチを音と同じ位置に置くと、ホストがどちらを先に渡すかは決まっていない。
+        // キースイッチ（とパームミュートの CC2）を音と同じ位置に置くと、ホストがどちらを先に渡すかは決まっていない。
         // 音が先に来ると指定がまったく効かなかったので、すぐ後（5ms 以内）に届くキースイッチは先に反映する。
         // （あとで同じキースイッチをもう一度処理しても、結果は変わらない）
-        if (metadata.getMessage().isNoteOn() && !isKeyswitch(metadata.getMessage()))
+        if (metadata.getMessage().isNoteOn() && !isSwitch(metadata.getMessage()))
             for (auto it = midi.findNextSamplePosition(metadata.samplePosition); it != midi.cend(); ++it) {
                 const auto next = *it;
                 if (next.samplePosition > metadata.samplePosition + keyswitchWindow)
                     break;
-                if (isKeyswitch(next.getMessage()))
+                if (isSwitch(next.getMessage()))
                     handleMidi(next.getMessage());
             }
         handleMidi(metadata.getMessage());

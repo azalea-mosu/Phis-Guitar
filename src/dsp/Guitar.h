@@ -16,6 +16,7 @@
 #include "MagneticPickup.h"
 #include "StratCircuit.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -118,6 +119,7 @@ public:
     int selectedString() const { return selectedString_; } // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
     void pitchBend(int channel, float value); // value: -1..+1
     void modWheel(float value);               // 0..1
+    void palmMuteControl(float value);        // 0..1。CC2 から。つまみ（params.palmMute）と比べて大きいほうが効く
     void sustainPedal(bool down);
     void allNotesOff();
 
@@ -274,6 +276,8 @@ private:
     void updateArm(float dt);
     float armCents(int stringIndex) const; // いまの傾きで、その弦の音程が何セント動くか
     float modWheel_ = 0.0f;
+    float palmMuteControl_ = 0.0f;
+    float palmMute() const { return std::max(params_.palmMute, palmMuteControl_); } // 実際に効くミュートの強さ
     float vibratoPhase_ = 0.0f;
     bool sustain_ = false;
     int lastString_ = -1;

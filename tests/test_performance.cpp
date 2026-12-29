@@ -180,6 +180,40 @@ void testPalmMute()
     const double muted = decay(1.0f);
     std::printf("    drop 0.1s -> 0.7s: open %.1f dB, muted %.1f dB\n", open, muted);
     check(muted - open > 20.0, "palm mute decays at least 20 dB faster");
+
+    // 浅いミュートから順に、深くするほど早く消える（以前は、ごく浅いミュートのほうがミュートなしより長く残った）
+    double previous = 1e9;
+    bool monotonic = true;
+    for (const float mute : { 0.0f, 0.02f, 0.1f, 0.25f, 0.5f, 1.0f }) {
+        phis::GuitarParams p;
+        p.palmMute = mute;
+        auto g = makeGuitar(p);
+        g.noteOn(52, 0.8f); // 4 弦 2F
+        std::vector<float> x;
+        run(g, 0.6, &x);
+        const double level = rmsDb(x, 0.5, 0.6);
+        monotonic = monotonic && level < previous + 0.2;
+        previous = level;
+    }
+    check(monotonic, "deeper palm mute always decays faster");
+
+    // CC2 はつまみと同じ効き方をする。つまみと CC2 の大きいほうが効き、0 に戻せば元に戻る
+    const auto play = [](float knob, float control, bool thenZero) {
+        phis::GuitarParams p;
+        p.palmMute = knob;
+        auto g = makeGuitar(p);
+        g.palmMuteControl(control);
+        if (thenZero)
+            g.palmMuteControl(0.0f);
+        g.setParams(p); // プラグインはブロックごとに呼ぶ。CC2 の値が消えないこと
+        g.noteOn(40, 0.8f);
+        std::vector<float> x;
+        run(g, 0.3, &x);
+        return x;
+    };
+    check(play(0.0f, 0.7f, false) == play(0.7f, 0.0f, false), "CC2 works like the knob");
+    check(play(0.7f, 0.3f, false) == play(0.7f, 0.0f, false), "the larger of knob and CC2 wins");
+    check(play(0.0f, 1.0f, true) == play(0.0f, 0.0f, false), "CC2 = 0 releases the mute");
 }
 
 void testChannelMode()

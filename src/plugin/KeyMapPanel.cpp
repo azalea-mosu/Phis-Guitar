@@ -48,7 +48,7 @@ KeyMapPanel::KeyMapPanel()
     keyswitch(Guitar::kKeyswitchStringAuto - Guitar::kKeyswitchFirst, ja("自動"), ja("空いている弦のうち、一番低いフレットで弾ける弦。和音はこれで弾く"));
 
     heading("操作", "", "奏法", "鍵盤以外で操作するもの");
-    control("Palm Mute つまみ", "パームミュート", "0 = なし、1 = 最大。Cubase のオートメーションで動かせる");
+    control("CC2 / Palm Mute つまみ", "パームミュート", "0 = なし、127 = 最大。つまみと CC2 の大きいほうが効く");
     control("モジュレーション CC1", "ビブラート", "深さと速さは Vib Depth / Vib Rate");
     control("ピッチベンド", "チョーキング / アーム", "Wheel: Bend / Wheel: Arm で切り替える");
     control("Arm つまみ", "トレモロアーム", "-1 = 押し下げる、+1 = 引き上げる。オートメーション可");

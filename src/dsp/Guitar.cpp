@@ -399,7 +399,7 @@ void Guitar::setParams(const GuitarParams& params)
         // 6〜4 弦は巻弦（.046 / .036 / .026）、3〜1 弦はプレーン弦
         decay.woundHighLoss = s < 3 ? kWoundHighLoss[s] : 0.0f;
         strings_[s].setDecay(decay);
-        strings_[s].setPalmMute(params_.palmMute);
+        strings_[s].setPalmMute(palmMute());
         strings_[s].setTensionModulation(
             static_cast<float>(kTensionScale * params_.pitchGlide * tensionFactor_[s]));
     }
@@ -873,7 +873,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.velocity = velocity;
     p.pluckPosition = pickPositionFor(s, fret);
     // パームミュート中は手の側面が弦に触れているので、アタックも少し丸くなる
-    p.brightness = params_.brightness * (1.0f - 0.6f * params_.palmMute);
+    p.brightness = params_.brightness * (1.0f - 0.6f * palmMute());
     // ピックが弦を押している時間（高域を丸める）は、振動する長さに比例させる（12 フレットで半分）。
     // 実機の押弦は、弾いた直後 50ms の 1〜8kHz が持続音に対して開放弦より 6〜7dB 大きく（ほとんどが弦の倍音）、
     // 最初の 0.25 秒で速く下がっていた。押す時間が同じままだと、押弦の弾いた瞬間が 2〜4dB 小さく暗かった。
@@ -1003,6 +1003,13 @@ void Guitar::pitchBend(int channel, float value)
 void Guitar::modWheel(float value)
 {
     modWheel_ = std::clamp(value, 0.0f, 1.0f);
+}
+
+void Guitar::palmMuteControl(float value)
+{
+    palmMuteControl_ = std::clamp(value, 0.0f, 1.0f);
+    for (auto& string : strings_) // 鳴っている音にもすぐ効かせる
+        string.setPalmMute(palmMute());
 }
 
 void Guitar::sustainPedal(bool down)

@@ -486,7 +486,7 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     };
     double t60Low = 1.0 / rateFretted(f);   // この弦の基音の T60
     double t60High = 1.0 / rate(fs4k);
-    bool fixedCurve = false; // ミュート中などは 2 点（低域・高域）だけで決める
+    bool fixedCurve = false; // 鍵盤を離した後は 2 点（低域・高域）だけで決める
 
     // パームミュート: 通常の値とミュート時の値を「対数的に」混ぜる（効き方が自然になる）
     if (palmMute_ > 0.0f) {
@@ -494,7 +494,6 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         t60Low = std::pow(t60Low, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60), m);
         t60High = std::pow(t60High, 1.0 - m) * std::pow(static_cast<double>(kPalmMuteT60High), m);
         t60High = std::min(t60High, t60Low);
-        fixedCurve = true;
     }
     if (released_ && touchActive_) {
         t60Low = std::min(t60Low, static_cast<double>(kTouchReleaseT60));
@@ -531,7 +530,17 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
         const bool openCorr = !fretted && profile_ >= 0 && profile_ < 6;
         const double kLow = openCorr ? kOpenRateScale[profile_][0] : 1.0;
         const double kMid = openCorr ? kOpenRateScale[profile_][1] : 1.0;
-        const double g[3] { perPeriod(1.0 / (kLow * rateFretted(f))), perPeriod(1.0 / (kMid * rateFretted(fMid))), perPeriod(1.0 / rateFretted(fw1)) };
+        double t60[3] { 1.0 / (kLow * rateFretted(f)), 1.0 / (kMid * rateFretted(fMid)), 1.0 / rateFretted(fw1) };
+        if (palmMute_ > 0.0f) {
+            // パームミュートは 3 点それぞれに混ぜる。以前は少しでもミュートすると 2 点だけの形に切り替えていたので、
+            // 押弦の中域の速い減衰が消えて、浅いミュートのほうがミュートなしより長く（0.5 秒後で、4 弦 2F は 5dB 大きく）残った。
+            // いっぱいにミュートしたときの中間点は、2 点で決めたフィルタがそこで持つ値 → 最大の効き方は以前と同じ
+            const auto full = LossFilter::design2(w0, perPeriod(kPalmMuteT60), w1, perPeriod(kPalmMuteT60High));
+            const double mute[3] { kPalmMuteT60, -3.0 / (f * std::log10(LossFilter::magnitude(full, w[1]))), kPalmMuteT60High };
+            for (int i = 0; i < 3; ++i)
+                t60[i] = std::pow(t60[i], 1.0 - palmMute_) * std::pow(mute[i], static_cast<double>(palmMute_));
+        }
+        const double g[3] { perPeriod(t60[0]), perPeriod(t60[1]), perPeriod(t60[2]) };
         c = LossFilter::design(w, g);
     }
     // ---- 開放弦のデッドスポット（GuitarString.h の kDeadSpot の説明）----
@@ -539,7 +548,7 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     // ゲインが 1 にとても近いので、位相のずれ（音程への影響）は無視できる。
     pol.useDeadSpot = !fretted && !fixedCurve && !dead_;
     if (pol.useDeadSpot) {
-        const double dB = -60.0 * kDeadSpotRate / f;
+        const double dB = -60.0 * kDeadSpotRate * (1.0 - palmMute_) / f; // ミュートするほど目立たなくなる
         const double A = std::pow(10.0, dB / 40.0);
         const double wc = 2.0 * kPi * kDeadSpotHz / fs;
         const double alpha = std::sin(wc) / (2.0 * kDeadSpotQ);
