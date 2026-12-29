@@ -26,9 +26,8 @@ public:
 private:
     using Attachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
-    // 実物のつまみとセレクターに似せて描く
+    // つまみとセレクターを、絵に合わせて輪郭線で描く
     struct Look final : juce::LookAndFeel_V4 {
-        bool tele = false;
         void drawRotarySlider(juce::Graphics&, int x, int y, int width, int height, float position, float startAngle, float endAngle, juce::Slider&) override;
         void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height, float position, float, float, juce::Slider::SliderStyle, juce::Slider&) override;
         int getSliderThumbRadius(juce::Slider&) override { return 9; }

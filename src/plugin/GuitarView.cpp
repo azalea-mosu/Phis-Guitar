@@ -4,6 +4,15 @@
 #include <cmath>
 
 namespace {
+// ---- 色 ----
+// 輪郭線だけの平らな絵。影・グラデーション・柄は使わない。オレンジは「いま使っている・鳴っている」ものだけ
+const juce::Colour kInk(0xffd5d9df);        // 主な輪郭
+const juce::Colour kFaint(0xff7f868f);      // 細かい部分の線
+const juce::Colour kBackground(0xff1e1f22);
+const juce::Colour kBodyFill(0xff2a2d32);
+const juce::Colour kGuardFill(0xff33373d);
+const juce::Colour kLit(0xffffa033);
+
 // ---- 座標 ----
 // ミリ単位。原点 = ブリッジ（サドル）の真ん中、x = ナットの方向、y = 1 弦の方向。
 // 画面では 180 度回して、ネックを左、1 弦を上にする（TAB 譜と同じ並び。左右だけを反転すると左利き用のギターになってしまう）
@@ -76,14 +85,13 @@ juce::Path telePickguard()
                            { 234, 0 }, { 232, 30 }, { 226, 62 }, { 214, 92 }, { 172, 90 }, { 126, 84 }, { 92, 78 }, { 80, 52 } });
 }
 
-// 立体に見せるための、上が明るく下が暗い金属
-void fillMetal(juce::Graphics& g, const juce::Path& path)
+// 平らに塗って、輪郭線を引く
+void drawShape(juce::Graphics& g, const juce::Path& path, juce::Colour fill, juce::Colour line, float thickness)
 {
-    const auto b = path.getBounds();
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff1f3f5), b.getBottomLeft(), juce::Colour(0xff8d949c), b.getTopLeft(), false));
+    g.setColour(fill);
     g.fillPath(path);
-    g.setColour(juce::Colour(0x90303336));
-    g.strokePath(path, juce::PathStrokeType(0.6f));
+    g.setColour(line);
+    g.strokePath(path, juce::PathStrokeType(thickness, juce::PathStrokeType::curved));
 }
 
 juce::Path roundedBar(float centreX, float centreY, float width, float height, float corner, float slantPerMm = 0.0f)
@@ -95,34 +103,21 @@ juce::Path roundedBar(float centreX, float centreY, float width, float height, f
     return p;
 }
 
-// ピックアップ 1 個。使っていないものは暗く描く
-void drawPickup(juce::Graphics& g, float x, float slant, bool active, bool metalCover, juce::Colour cover)
+// ピックアップ 1 個。使っているものはオレンジ
+void drawPickup(juce::Graphics& g, float x, float slant, bool active, bool metalCover)
 {
-    const auto shape = roundedBar(x, 0.0f, metalCover ? 19.0f : 21.0f, 78.0f, metalCover ? 6.0f : 9.0f, slant);
-    if (active) { // 使っているピックアップのまわりを光らせる
-        g.setColour(juce::Colour(0xffffb347).withAlpha(0.75f));
-        g.strokePath(shape, juce::PathStrokeType(5.0f));
-    }
-    if (metalCover)
-        fillMetal(g, shape);
-    else {
-        g.setColour(cover);
-        g.fillPath(shape);
-        g.setColour(juce::Colour(0x80202020));
-        g.strokePath(shape, juce::PathStrokeType(0.6f));
-        for (int s = 0; s < phis::Guitar::kNumStrings; ++s) {
-            const float y = stringY(s, x);
-            g.setColour(juce::Colour(0xff8f969d));
-            g.fillEllipse(juce::Rectangle<float>(5.4f, 5.4f).withCentre({ x + slant * y, y }));
-        }
-    }
-    if (!active) {
-        g.setColour(juce::Colours::black.withAlpha(0.22f));
-        g.fillPath(shape);
+    const auto line = active ? kLit : kFaint;
+    drawShape(g, roundedBar(x, 0.0f, metalCover ? 19.0f : 21.0f, 78.0f, metalCover ? 6.0f : 9.0f, slant), kBackground, line, active ? 2.0f : 1.2f);
+    if (metalCover) // テレのネックは、カバーでポールピースが見えない
+        return;
+    g.setColour(line);
+    for (int s = 0; s < phis::Guitar::kNumStrings; ++s) {
+        const float y = stringY(s, x);
+        g.fillEllipse(juce::Rectangle<float>(4.6f, 4.6f).withCentre({ x + slant * y, y }));
     }
 }
 
-void drawNeck(juce::Graphics& g, bool maple)
+void drawNeck(juce::Graphics& g)
 {
     // 指板（22 フレットの少し先まで）とヘッドの付け根
     const float end = 178.0f;
@@ -132,8 +127,7 @@ void drawNeck(juce::Graphics& g, bool maple)
     head.lineTo(kScaleMm + 48, 34);
     head.cubicTo(kScaleMm + 26, 30, kScaleMm + 14, 22, kScaleMm, 21);
     head.closeSubPath();
-    g.setColour(juce::Colour(0xffd9a75f));
-    g.fillPath(head);
+    drawShape(g, head, kBodyFill, kInk, 1.6f);
 
     juce::Path board;
     board.startNewSubPath(end, -boardHalfWidth(end));
@@ -141,17 +135,13 @@ void drawNeck(juce::Graphics& g, bool maple)
     board.lineTo(kScaleMm, boardHalfWidth(kScaleMm));
     board.lineTo(end, boardHalfWidth(end));
     board.closeSubPath();
-    g.setColour(juce::Colours::black.withAlpha(0.35f)); // 影
-    g.fillPath(board, juce::AffineTransform::translation(0.0f, -3.0f));
-    const auto wood = maple ? juce::Colour(0xffe2b46c) : juce::Colour(0xff4b2e20);
-    g.setGradientFill(juce::ColourGradient(wood.brighter(0.12f), 0, 28, wood.darker(0.18f), 0, -28, false));
-    g.fillPath(board);
+    drawShape(g, board, kBackground, kInk, 1.6f);
 
     // ポジションマーク
-    g.setColour(maple ? juce::Colour(0xff2b2420) : juce::Colour(0xffe9e4d4));
+    g.setColour(kFaint);
     const auto dot = [&](int fret, float y) {
         const float x = 0.5f * (fretX(fret) + fretX(fret - 1));
-        g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre({ x, y }));
+        g.fillEllipse(juce::Rectangle<float>(5.0f, 5.0f).withCentre({ x, y }));
     };
     for (const int fret : { 3, 5, 7, 9, 15, 17, 19, 21 })
         dot(fret, 0.0f);
@@ -161,18 +151,17 @@ void drawNeck(juce::Graphics& g, bool maple)
     // フレットとナット
     for (int fret = 1; fret <= phis::Guitar::kNumFrets; ++fret) {
         const float x = fretX(fret), half = boardHalfWidth(x);
-        g.setColour(juce::Colour(0xffc9ced3));
-        g.fillRect(juce::Rectangle<float>(1.7f, 2 * half).withCentre({ x, 0.0f }));
+        g.fillRect(juce::Rectangle<float>(0.9f, 2 * half).withCentre({ x, 0.0f }));
     }
-    g.setColour(juce::Colour(0xfff4efe0));
-    g.fillRect(juce::Rectangle<float>(4.0f, 42.0f).withCentre({ kScaleMm + 2.0f, 0.0f }));
+    g.setColour(kInk);
+    g.fillRect(juce::Rectangle<float>(3.4f, 42.0f).withCentre({ kScaleMm + 1.7f, 0.0f }));
 }
 
 // 指板の下にフレットの番号。文字まで逆さにならないよう、位置だけを画面の座標に直して描く
 void drawFretNumbers(juce::Graphics& g, const juce::AffineTransform& transform)
 {
     g.setFont(juce::Font(juce::FontOptions(11.0f)));
-    g.setColour(juce::Colour(0xffe3e6ea));
+    g.setColour(kInk);
     for (const int fret : { 1, 3, 5, 7, 9, 12, 15 }) {
         const auto centre = juce::Point<float>(0.5f * (fretX(fret) + fretX(fret - 1)), -34.0f).transformedBy(transform);
         g.drawText(juce::String(fret), juce::Rectangle<float>(26.0f, 14.0f).withCentre(centre), juce::Justification::centred, false);
@@ -181,66 +170,36 @@ void drawFretNumbers(juce::Graphics& g, const juce::AffineTransform& transform)
 
 void drawStrat(juce::Graphics& g, int selector)
 {
-    const auto body = stratBody();
-    // 3 色のサンバースト: 中央が黄色、外へ向かって赤、黒
-    juce::ColourGradient burst(juce::Colour(0xfff0b04a), 85, 0, juce::Colour(0xff17100d), 85, 215, true);
-    burst.addColour(0.45, juce::Colour(0xffe08a30));
-    burst.addColour(0.66, juce::Colour(0xff9c2a18));
-    burst.addColour(0.84, juce::Colour(0xff2a1310));
-    g.setGradientFill(burst);
-    g.fillPath(body);
-    g.setColour(juce::Colour(0xff0c0908));
-    g.strokePath(body, juce::PathStrokeType(2.0f));
-
-    const auto guard = stratPickguard();
-    g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillPath(guard, juce::AffineTransform::translation(0.0f, -2.0f));
-    g.setColour(juce::Colour(0xfff1eee2));
-    g.fillPath(guard);
-    g.setColour(juce::Colour(0xff77756c));
-    g.strokePath(guard, juce::PathStrokeType(0.8f));
+    drawShape(g, stratBody(), kBodyFill, kInk, 2.0f);
+    drawShape(g, stratPickguard(), kGuardFill, kFaint, 1.2f);
 
     // selector: 0 = ブリッジ … 4 = ネック
-    const juce::Colour cover(0xffdedacb);
-    drawPickup(g, 42.0f, -10.0f / 52.0f, selector <= 1, false, cover);
-    drawPickup(g, 99.0f, 0.0f, selector >= 1 && selector <= 3, false, cover);
-    drawPickup(g, 158.0f, 0.0f, selector >= 3, false, cover);
+    drawPickup(g, 42.0f, -10.0f / 52.0f, selector <= 1, false);
+    drawPickup(g, 99.0f, 0.0f, selector >= 1 && selector <= 3, false);
+    drawPickup(g, 158.0f, 0.0f, selector >= 3, false);
 
     // トレモロのブリッジとサドル
-    fillMetal(g, roundedBar(-6.0f, 0.0f, 36.0f, 74.0f, 3.0f));
+    drawShape(g, roundedBar(-6.0f, 0.0f, 36.0f, 74.0f, 3.0f), kBackground, kInk, 1.4f);
     for (int s = 0; s < phis::Guitar::kNumStrings; ++s)
-        fillMetal(g, roundedBar(-6.0f, stringY(s, 0.0f), 22.0f, 9.2f, 1.5f));
+        drawShape(g, roundedBar(-6.0f, stringY(s, 0.0f), 22.0f, 8.4f, 1.5f), kGuardFill, kFaint, 0.8f);
     // ジャック
-    fillMetal(g, roundedBar(-84.0f, 104.0f, 22.0f, 42.0f, 11.0f, -0.35f));
-    g.setColour(juce::Colour(0xff26282b));
-    g.fillEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre({ -84.0f, 104.0f }));
+    drawShape(g, roundedBar(-80.0f, 88.0f, 20.0f, 38.0f, 11.0f, -0.35f), kBackground, kFaint, 1.2f);
+    g.fillEllipse(juce::Rectangle<float>(8.0f, 8.0f).withCentre({ -80.0f, 88.0f }));
 }
 
 void drawTele(juce::Graphics& g, int selector)
 {
-    const auto body = teleBody();
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xffecc47c), 85, 0, juce::Colour(0xffb9823a), 85, 215, true));
-    g.fillPath(body);
-    g.setColour(juce::Colour(0xff7a5524));
-    g.strokePath(body, juce::PathStrokeType(2.0f));
-
-    const auto guard = telePickguard();
-    g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillPath(guard, juce::AffineTransform::translation(0.0f, -2.0f));
-    g.setColour(juce::Colour(0xff1b1b1d));
-    g.fillPath(guard);
-    g.setColour(juce::Colour(0xff55565a));
-    g.strokePath(guard, juce::PathStrokeType(0.8f));
+    drawShape(g, teleBody(), kBodyFill, kInk, 2.0f);
+    drawShape(g, telePickguard(), kGuardFill, kFaint, 1.2f);
 
     // ブリッジの鉄板に、斜めのピックアップが付いている
-    fillMetal(g, roundedBar(23.0f, 0.0f, 92.0f, 86.0f, 3.0f));
-    drawPickup(g, 44.5f, -13.0f / 52.0f, // 音の計算（弦の位置で 54〜35mm）より傾きを控えめに描く
-               selector <= 1, false, juce::Colour(0xff222326));
-    drawPickup(g, 163.0f, 0.0f, selector >= 1, true, {});
+    drawShape(g, roundedBar(23.0f, 0.0f, 92.0f, 86.0f, 3.0f), kBackground, kInk, 1.4f);
+    drawPickup(g, 44.5f, -13.0f / 52.0f, selector <= 1, false); // 音の計算（弦の位置で 54〜35mm）より傾きを控えめに描く
+    drawPickup(g, 163.0f, 0.0f, selector >= 1, true);
     for (const int pair : { 0, 1, 2 }) // サドルは 2 本の弦で 1 個
-        fillMetal(g, roundedBar(0.0f, (stringY(2 * pair, 0.0f) + stringY(2 * pair + 1, 0.0f)) / 2, 9.0f, 19.0f, 4.0f));
+        drawShape(g, roundedBar(0.0f, (stringY(2 * pair, 0.0f) + stringY(2 * pair + 1, 0.0f)) / 2, 9.0f, 18.0f, 4.0f), kGuardFill, kFaint, 0.8f);
 
-    fillMetal(g, roundedBar(8.0f, 107.0f, 168.0f, 42.0f, 21.0f)); // コントロールプレート
+    drawShape(g, roundedBar(8.0f, 107.0f, 168.0f, 42.0f, 21.0f), kBackground, kInk, 1.4f); // コントロールプレート
 }
 } // namespace
 
@@ -252,24 +211,18 @@ void GuitarView::Look::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     const float size = std::min(area.getWidth(), area.getHeight()) - 3.0f;
     const auto circle = juce::Rectangle<float>(size, size).withCentre(area.getCentre());
     const auto centre = circle.getCentre();
-    const bool hot = slider.isMouseOverOrDragging();
-    g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillEllipse(circle.translated(0.0f, 2.0f));
-
-    const auto top = tele ? juce::Colour(0xfff4f6f8) : juce::Colour(0xfffdfbf2);
-    const auto bottom = tele ? juce::Colour(0xff868d95) : juce::Colour(0xffcfcab8);
-    g.setGradientFill(juce::ColourGradient(top, circle.getTopLeft(), bottom, circle.getBottomRight(), false));
+    const auto line = slider.isMouseOverOrDragging() ? kLit : kInk;
+    g.setColour(kBackground);
     g.fillEllipse(circle);
-    g.setColour(hot ? juce::Colour(0xffff9a2e) : juce::Colour(0xff55534c));
-    g.drawEllipse(circle, hot ? 2.0f : 1.0f);
+    g.setColour(line);
+    g.drawEllipse(circle.reduced(1.0f), 1.8f);
 
-    // 目盛りの線（いまの位置）と、真ん中に名前
+    // いまの位置を指す線と、真ん中に名前
     const float angle = startAngle + position * (endAngle - startAngle);
     juce::Path pointer;
-    pointer.addRoundedRectangle(-1.6f, -size * 0.49f, 3.2f, size * 0.2f, 1.5f);
-    g.setColour(juce::Colour(0xffc2410c));
+    pointer.addRoundedRectangle(-1.5f, -size * 0.5f, 3.0f, size * 0.22f, 1.5f);
     g.fillPath(pointer, juce::AffineTransform::rotation(angle).translated(centre));
-    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setColour(kInk);
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
     g.drawText(slider.getName(), circle, juce::Justification::centred, false);
 }
@@ -278,28 +231,25 @@ void GuitarView::Look::drawLinearSlider(juce::Graphics& g, int x, int y, int wid
 {
     const float centreY = static_cast<float>(y) + 0.5f * static_cast<float>(height);
     const auto slot = juce::Rectangle<float>(static_cast<float>(width) + 10.0f, 5.0f).withCentre({ static_cast<float>(x) + 0.5f * static_cast<float>(width), centreY });
-    g.setColour(juce::Colour(0xff17181a));
-    g.fillRoundedRectangle(slot, 2.5f);
+    g.setColour(kFaint);
+    g.drawRoundedRectangle(slot, 2.5f, 1.2f);
     const int positions = juce::roundToInt(slider.getMaximum()) + 1;
     for (int i = 0; i < positions; ++i) {
         const float px = static_cast<float>(x) + static_cast<float>(width) * static_cast<float>(i) / static_cast<float>(positions - 1);
         g.fillEllipse(juce::Rectangle<float>(4.0f, 4.0f).withCentre({ px, centreY + 10.0f }));
     }
     const auto tip = juce::Rectangle<float>(12.0f, 20.0f).withCentre({ position, centreY - 1.0f });
-    g.setColour(tele ? juce::Colour(0xff1d1d20) : juce::Colour(0xfffbf8ec));
+    g.setColour(kBackground);
     g.fillRoundedRectangle(tip, 4.0f);
-    g.setColour(slider.isMouseOverOrDragging() ? juce::Colour(0xffff9a2e) : juce::Colour(0xff55534c));
-    g.drawRoundedRectangle(tip, 4.0f, slider.isMouseOverOrDragging() ? 2.0f : 1.0f);
+    g.setColour(slider.isMouseOverOrDragging() ? kLit : kInk);
+    g.drawRoundedRectangle(tip, 4.0f, 1.8f);
 }
 
 // ---- 絵 ----
 
 void GuitarView::Body::paint(juce::Graphics& g)
 {
-    // 黒いボディの縁が沈まないよう、ギターの後ろを少し明るくする
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff69707b), 0.65f * static_cast<float>(getWidth()), 0.45f * static_cast<float>(getHeight()),
-                                           juce::Colour(0xff24262a), 0.65f * static_cast<float>(getWidth()), 1.3f * static_cast<float>(getHeight()), true));
-    g.fillAll();
+    g.fillAll(kBackground);
     const auto transform = toScreen(getLocalBounds());
     drawFretNumbers(g, transform);
     juce::Graphics::ScopedSaveState saved(g); // この関数を抜けると、座標の変換が元に戻る
@@ -308,14 +258,13 @@ void GuitarView::Body::paint(juce::Graphics& g)
         drawTele(g, selector);
     else
         drawStrat(g, selector);
-    drawNeck(g, tele);
+    drawNeck(g);
 }
 
 void GuitarView::Strings::paint(juce::Graphics& g)
 {
     static constexpr std::array<float, 6> gauge { 1.6f, 1.35f, 1.1f, 0.85f, 0.7f, 0.6f }; // 見やすいように実物より太い [mm]
     static constexpr std::array<const char*, 6> names { "6th", "5th", "4th", "3rd", "2nd", "1st" };
-    const juce::Colour lit(0xffffa033);
     {
         juce::Graphics::ScopedSaveState saved(g);
         g.addTransform(toScreen(getLocalBounds()));
@@ -326,21 +275,11 @@ void GuitarView::Strings::paint(juce::Graphics& g)
                 g.setColour(colour);
                 g.drawLine(from, stringY(s, from), to, stringY(s, to), thickness);
             };
-            const float stopped = fretX(st.fret);
-            // 振動している部分は、弦の後ろを光らせる。弦そのものを塗ると、プレーン弦まで巻弦のような色に見えた
+            const float stopped = fretX(st.fret), end = kScaleMm + 42.0f;
+            // 6〜4 弦（巻弦）は太く黄みのある色、3〜1 弦（プレーン弦）は細い銀色。振動している部分はオレンジ
+            line(0.0f, end, s < 3 ? juce::Colour(0xffc2ad84) : juce::Colour(0xffe8ebef), width);
             if (st.held)
-                line(0.0f, stopped, lit.withAlpha(0.75f), width + 3.0f);
-            const float end = kScaleMm + 42.0f;
-            if (!st.held)
-                line(0.0f, end, juce::Colours::black.withAlpha(0.45f), width + 0.7f); // 白いピックガードの上でも見えるように
-            if (s < 3) { // 6〜4 弦は巻弦: 暗い地に、巻線の縞を重ねる
-                line(0.0f, end, juce::Colour(0xff6f5a3a), width);
-                g.setColour(juce::Colour(0xffe0c795));
-                const float dashes[] { 0.9f, 0.9f };
-                g.drawDashedLine({ 0.0f, stringY(s, 0.0f), end, stringY(s, end) }, dashes, 2, width);
-            } else { // 3〜1 弦は巻いていないプレーン弦: なめらかな銀色
-                line(0.0f, end, juce::Colour(0xfff0f3f6), width);
-            }
+                line(0.0f, stopped, kLit, width + 0.6f);
             if (!st.held)
                 continue;
 
@@ -360,14 +299,14 @@ void GuitarView::Strings::paint(juce::Graphics& g)
                 g.drawLine({ c.getTopLeft(), c.getBottomRight() }, 1.8f);
                 g.drawLine({ c.getBottomLeft(), c.getTopRight() }, 1.8f);
             } else if (st.fret == 0) { // 開放は白抜きの丸
-                g.setColour(juce::Colour(0xff3a2204));
+                g.setColour(juce::Colour(0xff1e1f22));
                 g.fillEllipse(spot);
-                g.setColour(lit);
+                g.setColour(kLit);
                 g.drawEllipse(spot.reduced(1.2f), 1.8f);
             } else {
-                g.setColour(lit);
+                g.setColour(kLit);
                 g.fillEllipse(spot);
-                g.setColour(juce::Colour(0xff3a2204));
+                g.setColour(juce::Colour(0xff1e1f22));
                 g.drawEllipse(spot, 0.7f);
             }
         }
@@ -455,7 +394,7 @@ GuitarView::~GuitarView()
 void GuitarView::setModel(phis::GuitarModel model)
 {
     const bool tele = model == phis::GuitarModel::tele;
-    look_.tele = body_.tele = tele;
+    body_.tele = tele;
     tone1_.setName(tele ? "TONE" : "T1");
     tone2_.setVisible(!tele);
     stratSelector_.setVisible(!tele);
