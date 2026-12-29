@@ -111,12 +111,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         const bool isDefault = i == 0 || i == keyswitches_.size() - 1;
         b.setColour(juce::TextButton::buttonOnColourId, isDefault ? juce::Colour(0xff2f7fa8) : juce::Colour(0xffd9822b));
         // onClick に入れるのはラムダ式（その場で書く小さな関数）。[this, i] は中で使う変数を写し取る指定。
-        // 音の処理を直接呼ばず、画面の鍵盤を弾いたことにする → 音を作るスレッドへ安全に届く
-        b.onClick = [this, i] {
-            const int note = phis::Guitar::kKeyswitchFirst + static_cast<int>(i);
-            processor_.keyboardState.noteOn(1, note, 0.8f);
-            processor_.keyboardState.noteOff(1, note, 0.0f);
-        };
+        b.onClick = [this, i] { pressKeyswitch(static_cast<int>(i)); };
         addAndMakeVisible(b);
     }
     articulationLabel_.setText("Articulation", juce::dontSendNotification);
@@ -131,9 +126,25 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     keyboard_.setOctaveForMiddleC(3); // Cubase の表記に合わせて MIDI 60 = C3
     addAndMakeVisible(keyboard_);
 
+    // キーマップの表。最後に足した部品が一番手前になるので、開くとつまみの上に重なる
+    keyMapButton_.setClickingTogglesState(true);
+    keyMapButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff2f7fa8)); // 開いている間は光る
+    keyMapButton_.onClick = [this] { keyMap_.setVisible(keyMapButton_.getToggleState()); };
+    addAndMakeVisible(keyMapButton_);
+    keyMap_.onSelect = [this](int index) { pressKeyswitch(index); };
+    addChildComponent(keyMap_); // 最初は閉じておく
+
     setSize(840, 782);
     timerCallback(); // 開いた瞬間から表示しておく
     startTimerHz(20);
+}
+
+void PhisGuitarEditor::pressKeyswitch(int index)
+{
+    // 音の処理を直接呼ばず、画面の鍵盤を弾いたことにする → 音を作るスレッドへ安全に届く
+    const int note = phis::Guitar::kKeyswitchFirst + index;
+    processor_.keyboardState.noteOn(1, note, 0.8f);
+    processor_.keyboardState.noteOff(1, note, 0.0f);
 }
 
 void PhisGuitarEditor::timerCallback()
@@ -143,6 +154,7 @@ void PhisGuitarEditor::timerCallback()
     const int stringButton = string < 0 ? kNumKeyswitches - 1 : phis::Guitar::kNumArticulations + string;
     for (int i = 0; i < kNumKeyswitches; ++i)
         keyswitches_[static_cast<std::size_t>(i)].setToggleState(i == articulation || i == stringButton, juce::dontSendNotification);
+    keyMap_.setActive(articulation, stringButton);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
@@ -157,7 +169,7 @@ void PhisGuitarEditor::paint(juce::Graphics& g)
 void PhisGuitarEditor::resized()
 {
     auto area = getLocalBounds();
-    area.removeFromTop(32); // タイトル
+    keyMapButton_.setBounds(area.removeFromTop(32).removeFromRight(110).reduced(8, 4)); // タイトルの右端
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい
 
@@ -178,6 +190,8 @@ void PhisGuitarEditor::resized()
         }
         keyswitches_[static_cast<std::size_t>(i)].setBounds(switches.removeFromLeft(i < numArticulations ? articulationWidth : stringWidth).reduced(2, 0));
     }
+
+    keyMap_.setBounds(area); // つまみ 4 段ぶんの場所
 
     const int rowHeight = area.getHeight() / 4;
     const int w = area.getWidth() / kKnobsPerRow;

@@ -6,6 +6,7 @@
 // 見た目は後回し。今は「音を確かめられること」が目的。
 // ============================================================================
 
+#include "KeyMapPanel.h"
 #include "PluginProcessor.h"
 
 #include <array>
@@ -28,6 +29,8 @@ private:
         // unique_ptr: 所有者が 1 人だけのポインタ。スコープを抜けると自動で delete される。
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
+
+    void pressKeyswitch(int index); // その鍵盤を弾いたのと同じことをする（0 = C0 … 11 = B0）
 
     // 1 秒に 20 回、いまの奏法と弦を見に行く（オーディオスレッドから GUI を直接さわるのは禁止なので）
     void timerCallback() override;
@@ -67,6 +70,9 @@ private:
     std::array<juce::TextButton, kNumKeyswitches> keyswitches_;
     juce::Label articulationLabel_, stringLabel_; // ボタンの上の見出し
     juce::MidiKeyboardComponent keyboard_;
+
+    juce::TextButton keyMapButton_ { "Key Map" }; // 押すたびに表を開閉する
+    KeyMapPanel keyMap_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhisGuitarEditor)
 };

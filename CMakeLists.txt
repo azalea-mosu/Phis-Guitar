@@ -80,7 +80,12 @@ if(PHIS_BUILD_PLUGIN)
     target_sources(PhisGuitar PRIVATE
         src/plugin/PluginProcessor.cpp
         src/plugin/PluginEditor.cpp
+        src/plugin/KeyMapPanel.cpp
     )
+    if(MSVC)
+        # ソースは UTF-8。指定しないと、日本語の文字列が PC の文字コードで読まれて化ける
+        target_compile_options(PhisGuitar PRIVATE /utf-8)
+    endif()
 
     target_compile_definitions(PhisGuitar PUBLIC
         JUCE_WEB_BROWSER=0
