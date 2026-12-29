@@ -40,12 +40,12 @@ KeyMapPanel::KeyMapPanel()
     keyswitch(3, ja("ナチュラルハーモニクス"), ja("鍵盤 = 聞こえる高さ"));
     keyswitch(4, ja("ピッキングハーモニクス"), ja("鍵盤 = 押さえる音。Pick Pos で出る倍音が変わる"));
 
-    heading("鍵盤", "MIDI", "弾く弦", "弾ける範囲（開放弦〜22 フレット）");
+    heading("鍵盤", "MIDI", "弾く弦", "弾ける範囲（開放弦〜22 フレット）。同時に押すと弦の組になり、和音を低い音から太い弦の順に割り当てる");
     constexpr int openNotes[] = { 40, 45, 50, 55, 59, 64 }; // 6 弦 → 1 弦
     for (int s = 0; s < Guitar::kNumStrings; ++s)
         keyswitch(Guitar::kKeyswitchString6 - Guitar::kKeyswitchFirst + s, juce::String(Guitar::kNumStrings - s) + ja(" 弦"),
                   keyName(openNotes[s]) + ja(" 〜 ") + keyName(openNotes[s] + Guitar::kNumFrets));
-    keyswitch(Guitar::kKeyswitchStringAuto - Guitar::kKeyswitchFirst, ja("自動"), ja("空いている弦のうち、一番低いフレットで弾ける弦。和音はこれで弾く"));
+    keyswitch(Guitar::kKeyswitchStringAuto - Guitar::kKeyswitchFirst, ja("自動"), ja("空いている弦のうち、一番低いフレットで弾ける弦。和音は押さえられる形を探す"));
 
     heading("操作", "", "奏法", "鍵盤以外で操作するもの");
     control("CC2 / Palm Mute つまみ", "パームミュート", "0 = なし、127 = 最大。つまみと CC2 の大きいほうが効く");
@@ -55,12 +55,11 @@ KeyMapPanel::KeyMapPanel()
     control("ペダル CC64", "レットリング", "踏んでいる間、鍵盤を離しても音が残る");
 }
 
-void KeyMapPanel::setActive(int articulationIndex, int stringIndex)
+void KeyMapPanel::setActive(unsigned keyswitches)
 {
-    if (articulationIndex == activeArticulation_ && stringIndex == activeString_)
+    if (keyswitches == active_)
         return;
-    activeArticulation_ = articulationIndex;
-    activeString_ = stringIndex;
+    active_ = keyswitches;
     repaint();
 }
 
@@ -81,7 +80,7 @@ void KeyMapPanel::paint(juce::Graphics& g)
         // 割り切れない高さの余りがたまらないよう、上端と下端を毎回計算する
         const int top = i * getHeight() / count, bottom = (i + 1) * getHeight() / count;
         const juce::Rectangle<int> area(0, top, getWidth(), bottom - top);
-        const bool active = row.keyswitch >= 0 && (row.keyswitch == activeArticulation_ || row.keyswitch == activeString_);
+        const bool active = row.keyswitch >= 0 && (active_ >> row.keyswitch & 1u) != 0;
 
         // 色はキースイッチのボタンと同じ: 標準（通常・自動）は青、それ以外は橙
         if (row.heading)

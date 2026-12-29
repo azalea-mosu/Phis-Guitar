@@ -603,7 +603,7 @@ int Guitar::chooseString(int midiNote, int nearFret) const
         if (fret < 0 || fret > kNumFrets)
             continue; // この弦では出せない音
         const bool busy = state_[static_cast<std::size_t>(s)].numHeld > 0;
-        const int score = std::abs(fret - nearFret) + (busy ? 1000 : 0);
+        const int score = std::abs(fret - nearFret) + (busy ? 1000 : 0) + (inSelection(s) ? 0 : 500);
         if (score < bestScore) {
             bestScore = score;
             best = s;
@@ -619,9 +619,10 @@ std::array<int, Guitar::kMaxChordNotes> Guitar::chooseChordStrings(const std::ar
     // そこで、割り当て方を全部試して、下の「悪さ」の合計が一番小さいものを選ぶ。
     constexpr int kSkipped = 1000000; // 鳴らせない音がある
     constexpr int kBusy = 10000;      // 鍵盤を押したままの音の弦を奪う
+    constexpr int kOutside = 5000;    // 指定された組に入っていない弦を使う
     constexpr int kCrossed = 500;     // 高い音のほうが太い弦になる
     constexpr int kStretch = 100;     // 指の届く幅（4 フレット）を超えた 1 フレットごと
-    constexpr int kHandSpan = 3;      // 4 フレット = 一番低い指と高い指の差が 3
+    constexpr int kFingerReach = 3;      // 4 フレット = 一番低い指と高い指の差が 3
 
     // 低い音から順に決めていく
     std::array<int, kMaxChordNotes> order {};
@@ -634,10 +635,28 @@ std::array<int, Guitar::kMaxChordNotes> Guitar::chooseChordStrings(const std::ar
     std::array<int, kMaxChordNotes> current {}, best {};
     current.fill(-1);
     best.fill(-1);
+
+    // 音と同じ数の弦を指定されているとき: 低い音から順に、太い弦から 1 本ずつ。何も推測しない
+    if (count == numSelected()) {
+        bool possible = true;
+        int s = 0;
+        for (int i = 0; i < count; ++i, ++s) {
+            while ((selectedStrings_ >> s & 1u) == 0)
+                ++s;
+            const auto index = static_cast<std::size_t>(order[static_cast<std::size_t>(i)]);
+            const int fret = notes[index] - specs_[static_cast<std::size_t>(s)].openNote;
+            possible = possible && fret >= 0;
+            // 22F より上は、別の弦に回さず鳴らさない（弦を 1 本だけ指定したときと同じ）。ハーモニクスは押さえないので出せる
+            current[index] = fret <= kNumFrets || articulation_ == Articulation::harmonic ? s : -1;
+        }
+        if (possible)
+            return current;
+        current.fill(-1); // 開放弦より低い音があって弾けない。下の方法で、指定された弦をなるべく使う
+    }
     int bestCost = std::numeric_limits<int>::max();
     // 再帰: i 番目の音の弦を決めて、残りを自分自身に任せる。used は使った弦（1 ビット = 1 本）
     const auto search = [&](const auto& self, int i, unsigned used, int highest, int low, int high, int cost) -> void {
-        const int stretch = high > 0 ? std::max(0, high - low - kHandSpan) * kStretch : 0;
+        const int stretch = high > 0 ? std::max(0, high - low - kFingerReach) * kStretch : 0;
         if (cost + stretch >= bestCost)
             return; // もう負けているので、この先は調べない（悪さは増えるだけ）
         if (i >= std::min(count, kMaxChordNotes)) {
@@ -650,7 +669,7 @@ std::array<int, Guitar::kMaxChordNotes> Guitar::chooseChordStrings(const std::ar
             const int fret = notes[index] - specs_[static_cast<std::size_t>(s)].openNote;
             if (fret < 0 || fret > kNumFrets || (used >> s & 1u) != 0)
                 continue;
-            const int add = fret + (state_[static_cast<std::size_t>(s)].numHeld > 0 ? kBusy : 0) + (s < highest ? kCrossed : 0);
+            const int add = fret + (state_[static_cast<std::size_t>(s)].numHeld > 0 ? kBusy : 0) + (s < highest ? kCrossed : 0) + (inSelection(s) ? 0 : kOutside);
             current[index] = s;
             self(self, i + 1, used | 1u << s, std::max(highest, s), fret > 0 ? std::min(low, fret) : low, std::max(high, fret), cost + add);
         }
@@ -669,7 +688,7 @@ int Guitar::findLegatoString(int midiNote) const
     std::uint64_t latest = 0;
     for (int s = 0; s < kNumStrings; ++s) {
         const auto& st = state_[static_cast<std::size_t>(s)];
-        if (st.numHeld == 0 || st.harmonic)
+        if (st.numHeld == 0 || st.harmonic || !inSelection(s))
             continue;
         const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
         const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
@@ -720,7 +739,7 @@ int Guitar::findSlideString(int midiNote) const
     int bestDistance = 1 << 30;
     for (int s = 0; s < kNumStrings; ++s) {
         const auto& st = state_[static_cast<std::size_t>(s)];
-        if (st.numHeld == 0 || st.harmonic || static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_)
+        if (st.numHeld == 0 || st.harmonic || !inSelection(s) || static_cast<double>(clock_ - st.lastNoteOn) < kChordWindowSec * sampleRate_)
             continue;
         const int fret = midiNote - specs_[static_cast<std::size_t>(s)].openNote;
         const int distance = std::abs(midiNote - st.held[static_cast<std::size_t>(st.numHeld - 1)]);
@@ -820,9 +839,18 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         if (index < kNumArticulations)
             articulation_ = static_cast<Articulation>(index);
         else if (midiNote == kKeyswitchStringAuto)
-            selectedString_ = -1;
-        else
-            selectedString_ = midiNote - kKeyswitchString6;
+            selectedStrings_ = 0;
+        else {
+            // ほぼ同時に押された弦は、まとめて 1 つの組にする。間が空いていれば新しく指定し直す
+            const unsigned bit = 1u << (midiNote - kKeyswitchString6);
+            const std::uint64_t now = clock_ + 1;
+            if (selectedStrings_ != 0 && static_cast<double>(now - selectedAt_) < kChordWindowSec * sampleRate_)
+                selectedStrings_ |= bit;
+            else {
+                selectedStrings_ = bit;
+                selectedAt_ = now;
+            }
+        }
         return;
     }
     addEvent({ true, midiNote, velocity, channel });
@@ -858,9 +886,12 @@ void Guitar::flushNotes()
                 notes[static_cast<std::size_t>(numNotes)] = e.midiNote;
             ++numNotes;
         }
-    // 弦を指定しているときと、弦の決め方が特別な奏法（スライド・ナチュラルハーモニクス）は、届いた順に 1 音ずつ
-    const bool chord = numNotes >= 2 && numNotes <= kMaxChordNotes && params_.stringMode == 0 && selectedString_ < 0
-                    && articulation_ != Articulation::slide && articulation_ != Articulation::harmonic;
+    // 次のときは、届いた順に 1 音ずつ決める:
+    // 単音、弦を 1 本だけ指定しているとき、弦の決め方が特別な奏法（スライド・ナチュラルハーモニクス）の自動のとき
+    const bool group = numSelected() >= 2; // 弦の組を指定している
+    const bool chord = numNotes >= 2 && numNotes <= kMaxChordNotes
+                    && (group || (params_.stringMode == 0 && selectedStrings_ == 0
+                                  && articulation_ != Articulation::slide && articulation_ != Articulation::harmonic));
     if (!chord) {
         for (int i = 0; i < numEvents; ++i) {
             const auto& e = events_[static_cast<std::size_t>(i)];
@@ -872,15 +903,23 @@ void Guitar::flushNotes()
         return;
     }
     // 和音: 同じ時刻に離した鍵盤を先に処理する（前の和音の弦が空いてから、次の和音の弦を選ぶ）
-    for (int i = 0; i < numEvents; ++i)
-        if (const auto& e = events_[static_cast<std::size_t>(i)]; !e.on)
-            stopNote(e.midiNote);
+    // ただしスライドは、前の音が鳴っている間に滑らせ始めるので、離すのは後
+    const bool stopFirst = articulation_ != Articulation::slide;
+    const auto stopAll = [&] {
+        for (int i = 0; i < numEvents; ++i)
+            if (const auto& e = events_[static_cast<std::size_t>(i)]; !e.on)
+                stopNote(e.midiNote);
+    };
+    if (stopFirst)
+        stopAll();
     const auto strings = chooseChordStrings(notes, numNotes);
     int n = 0;
     for (int i = 0; i < numEvents; ++i)
         if (const auto& e = events_[static_cast<std::size_t>(i)]; e.on)
             if (const int s = strings[static_cast<std::size_t>(n++)]; s >= 0)
                 playNote(e.midiNote, e.velocity, e.channel, s);
+    if (!stopFirst)
+        stopAll();
 }
 
 void Guitar::playNote(int midiNote, float velocity, int channel, int chordString)
@@ -897,24 +936,27 @@ void Guitar::playNote(int midiNote, float velocity, int channel, int chordString
 
     // ---- どの弦で弾くか ----
     int s = chordString;
-    if (params_.stringMode == 1 && channel >= 1 && channel <= kNumStrings) {
+    if (params_.stringMode == 1 && numSelected() < 2 && channel >= 1 && channel <= kNumStrings) {
         // MIDI チャンネルで指定: ch1 = 1 弦（配列の最後）… ch6 = 6 弦（配列の先頭）
         const int candidate = kNumStrings - channel;
         const int fret = midiNote - specs_[static_cast<std::size_t>(candidate)].openNote;
         // ハーモニクスは最高フレットより上の音も出せるので、弦だけ先に決める
         if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic))
             s = candidate;
-        else if (fret > kNumFrets && selectedString_ < 0)
+        else if (fret > kNumFrets && selectedStrings_ == 0)
             return; // 指定された弦の最高フレットより上は、別の弦に回さず、鳴らさない
     }
 
     // キースイッチで弦を指定しているとき（MIDI チャンネルの指定より優先する）
     int chordFret = 0; // 弦を自動で選ぶとき、どのフレットの近くから探すか
-    bool bySwitch = false;
-    if (selectedString_ >= 0) {
+    bool bySwitch = numSelected() >= 2 && s >= 0;
+    if (numSelected() >= 2 && partOfChord)
+        chordFret = handFret_; // 弦の組を指定して、和音を手弾きしているとき
+    if (numSelected() == 1) {
         s = -1;
-        const auto& st = state_[static_cast<std::size_t>(selectedString_)];
-        const int fret = midiNote - specs_[static_cast<std::size_t>(selectedString_)].openNote;
+        const int selected = std::countr_zero(selectedStrings_); // 立っているビットの位置 = 弦の番号
+        const auto& st = state_[static_cast<std::size_t>(selected)];
+        const int fret = midiNote - specs_[static_cast<std::size_t>(selected)].openNote;
         // 指定した弦の最高フレットより上は、別の弦に回さず、鳴らさない（和音の中でも同じ。届く順番で結果が変わらないように）
         if (fret > kNumFrets && articulation_ != Articulation::harmonic)
             return;
@@ -924,7 +966,7 @@ void Guitar::playNote(int midiNote, float velocity, int channel, int chordString
         if (usedInThisChord)
             chordFret = handFret_;
         else if (fret >= 0 && (fret <= kNumFrets || articulation_ == Articulation::harmonic)) {
-            s = selectedString_;
+            s = selected;
             bySwitch = true;
         } // 開放弦より低い音は、自動で選ぶ
     }

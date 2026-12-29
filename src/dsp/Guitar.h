@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 
 namespace phis {
@@ -141,7 +142,8 @@ public:
     void noteOn(int midiNote, float velocity, int channel = 1);
     void noteOff(int midiNote, int channel = 1);
     Articulation articulation() const { return articulation_; }
-    int selectedString() const { return selectedString_; } // キースイッチで指定した弦（0 = 6 弦 … 5 = 1 弦、-1 = 自動）
+    // キースイッチで指定した弦。1 本 = 1 ビット（ビット 0 = 6 弦 … ビット 5 = 1 弦）。0 = 自動
+    unsigned selectedStrings() const { return selectedStrings_; }
     FretDisplay fretDisplay(int stringIndex) const; // 画面用: その弦のいまの押さえ方
     void pitchBend(int channel, float value); // value: -1..+1
     void modWheel(float value);               // 0..1
@@ -314,7 +316,12 @@ private:
     float bridgeInvMass_ = 0.0f;  // 1 / ブリッジの質量（0 = つながりなし）
     float bridgeDamping_ = 0.0f;
     Articulation articulation_ = Articulation::normal;
-    int selectedString_ = -1;          // キースイッチで指定した弦（-1 = 自動）
+    // キースイッチで指定した弦。ほぼ同時（kChordWindowSec 以内）に押したキースイッチは 1 つの組になる
+    unsigned selectedStrings_ = 0;
+    std::uint64_t selectedAt_ = 0;     // 組の最初の 1 つを押した時刻（1 始まり、0 = まだ無い）
+    int numSelected() const { return std::popcount(selectedStrings_); }
+    // 弦を自動で選ぶ処理が使ってよい弦か（組を指定しているときは、その中だけ）
+    bool inSelection(int stringIndex) const { return numSelected() < 2 || (selectedStrings_ >> stringIndex & 1u) != 0; }
     bool handMuting_ = false;          // ブラッシング中で、左手が弾いていない弦にも触れている
     // ---- 弦ノイズ（左手の指が巻弦をこする音）----
     // 左手は handLow_ 〜 handLow_+3 フレットを押さえられる「窓」とみなし、届かない音が来たら必要なだけ動かす

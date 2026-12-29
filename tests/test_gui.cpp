@@ -136,6 +136,26 @@ void testModel(int model, const juce::String& imagePath)
         }
     writeImage(*editor, suffix("_settings.png"));
 
+    // キーマップの表。弦の組（6・4・3 弦）を指定すると、3 本とも光る
+    juce::MidiBuffer group;
+    for (const int key : { 29, 31, 32 })
+        group.addEvent(juce::MidiMessage::noteOn(1, key, 0.8f), 0);
+    juce::AudioBuffer<float> more(2, 512);
+    processor.processBlock(more, group);
+    juce::Thread::sleep(200); // 画面の更新（1 秒に 30 回）の時刻が来るのを待って、その場で実行する
+    juce::Timer::callPendingTimersSynchronously();
+    int lit = 0;
+    for (auto* b : childrenOf<juce::TextButton>(*editor)) {
+        if (b->getToggleState() && b->getButtonText() != "Settings")
+            ++lit;
+        if (b->getButtonText() == "Key Map") {
+            b->setToggleState(true, juce::dontSendNotification);
+            b->onClick();
+        }
+    }
+    check(processor.currentStrings.load() == 0b001101u && lit == 4, "the articulation and three strings are lit");
+    writeImage(*editor, suffix("_keymap.png"));
+
     // 離すと消える
     midi.clear();
     for (const int note : { 40, 48, 52, 55 })

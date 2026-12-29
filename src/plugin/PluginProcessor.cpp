@@ -354,7 +354,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     }
     renderRange(buffer, pos, numSamples);
     currentArticulation.store(static_cast<int>(guitar_.articulation()));
-    currentString.store(guitar_.selectedString());
+    currentStrings.store(guitar_.selectedStrings());
     for (int s = 0; s < phis::Guitar::kNumStrings; ++s)
         fretDisplay[static_cast<std::size_t>(s)].store(guitar_.fretDisplay(s).pack());
 }

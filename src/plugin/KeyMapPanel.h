@@ -21,7 +21,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
 
     // いまの奏法と弦（キースイッチの番号 0〜11）。変わったときだけ描き直す
-    void setActive(int articulationIndex, int stringIndex);
+    void setActive(unsigned keyswitches);
 
     // 行が押されたときに呼ぶ関数。何をするかは、この表を持つ側（エディター）が決める
     std::function<void(int keyswitchIndex)> onSelect;
@@ -36,7 +36,8 @@ private:
     int rowAt(juce::Point<int> position) const; // その位置の行の番号。無ければ -1
 
     std::vector<Row> rows_;
-    int activeArticulation_ = 0, activeString_ = 0, hovered_ = -1;
+    unsigned active_ = 0; // 光らせるキースイッチ（1 個 = 1 ビット）
+    int hovered_ = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KeyMapPanel)
 };

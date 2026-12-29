@@ -417,6 +417,77 @@ void testChordStrings()
     check(moved, "chord change at the same time keeps the shape");
 }
 
+// 弦の組: 同時に押したキースイッチの弦に、和音を低い音から順に割り当てる
+void testStringGroup()
+{
+    std::printf("string group (keyswitches pressed together)\n");
+    phis::GuitarParams p;
+    // 弦ごとのフレットを調べる（-1 = 弾かない）
+    auto frets = [](phis::Guitar& g) {
+        std::array<int, 6> f {};
+        for (int s = 0; s < 6; ++s)
+            f[static_cast<std::size_t>(s)] = g.fretDisplay(s).held ? g.fretDisplay(s).fret : -1;
+        return f;
+    };
+    using Frets = std::array<int, 6>;
+    const Frets shell { 5, -1, 5, 6, -1, -1 }; // A7 の 6・4・3 弦の形
+
+    for (const int articulation : { 24, 25, 28 }) { // 通常、ブラッシング、ピッキングハーモニクス
+        bool ok = true;
+        for (const bool reversed : { false, true }) {
+            auto g = makeGuitar(p);
+            g.noteOn(articulation, 0.8f);
+            for (const int k : { 32, 29, 31 }) { // 3・6・4 弦。押す順番は関係ない
+                g.noteOn(k, 0.8f);
+                g.noteOff(k);
+            }
+            for (int i = 0; i < 3; ++i)
+                g.noteOn(std::array { 45, 55, 61 }[static_cast<std::size_t>(reversed ? 2 - i : i)], 0.8f);
+            run(g, 0.03);
+            ok = ok && g.selectedStrings() == 0b001101u && frets(g) == shell;
+        }
+        check(ok, "strings 6, 4, 3: lowest note on the lowest string");
+    }
+
+    // 組は、次に指定し直すまで続く。間を空けて押すと、足すのではなく指定し直す
+    auto g = makeGuitar(p);
+    for (const int k : { 29, 31, 32 })
+        g.noteOn(k, 0.8f);
+    for (const int up : { 0, 2 }) {
+        for (const int n : { 45, 55, 61 })
+            g.noteOn(n + up, 0.8f);
+        run(g, 0.2);
+        check(frets(g) == Frets { 5 + up, -1, 5 + up, 6 + up, -1, -1 }, "group stays for the next chord");
+        for (const int n : { 45, 55, 61 })
+            g.noteOff(n + up);
+        run(g, 0.2);
+    }
+    g.noteOn(33, 0.8f);
+    check(g.selectedStrings() == 0b010000u, "a later keyswitch replaces the group");
+
+    // 単音は組の中の弦で鳴る（自動なら 1 弦開放の E4 が、3 弦で鳴る）
+    auto single = makeGuitar(p);
+    for (const int k : { 29, 31, 32 })
+        single.noteOn(k, 0.8f);
+    single.noteOn(64, 0.8f);
+    check(single.stringOfLastNote() == 3, "single note stays inside the group");
+
+    // スライド: 和音の形のまま、それぞれの弦の上で滑る
+    auto slide = makeGuitar(p);
+    slide.noteOn(26, 0.8f);
+    for (const int k : { 29, 31, 32 })
+        slide.noteOn(k, 0.8f);
+    for (const int n : { 45, 55, 61 })
+        slide.noteOn(n, 0.8f);
+    run(slide, 0.3);
+    for (const int n : { 45, 55, 61 }) { // 前の音を離すのと、次の音が同時
+        slide.noteOff(n);
+        slide.noteOn(n + 2, 0.8f);
+    }
+    run(slide, 0.5);
+    check(frets(slide) == Frets { 7, -1, 7, 8, -1, -1 }, "chord slides on the same strings");
+}
+
 // ブラッシングの和音: 6 弦から順に少しずつ遅れて鳴り、低音弦のほうが大きい
 void testDeadStrum()
 {
@@ -643,7 +714,7 @@ void testStringKeyswitch()
         const int note = k == 0 ? 60 : 64;
         g.noteOn(note, 0.8f);
         run(g, 0.05);
-        check(g.selectedString() == k && g.stringOfLastNote() == k, "note plays on the selected string");
+        check(g.selectedStrings() == 1u << k && g.stringOfLastNote() == k, "note plays on the selected string");
     }
     auto g = makeGuitar(p);
     g.noteOn(29, 0.8f); // 6 弦
@@ -702,7 +773,7 @@ void testStringKeyswitch()
     g.noteOn(35, 0.8f);
     run(g, 0.3);
     g.noteOn(57, 0.8f);
-    check(g.selectedString() == -1 && g.stringOfLastNote() == 3, "B0 -> automatic again");
+    check(g.selectedStrings() == 0 && g.stringOfLastNote() == 3, "B0 -> automatic again");
 
     // ナチュラルハーモニクスの位置も選べる: E4 は自動だと 5 弦 7F、6 弦を指定すると 6 弦 5F
     auto h = makeGuitar(p);
@@ -1050,6 +1121,7 @@ int main()
     testDeadNote();
     testDeadStrum();
     testChordStrings();
+    testStringGroup();
     testSlide();
     testHarmonics();
     testStringKeyswitch();

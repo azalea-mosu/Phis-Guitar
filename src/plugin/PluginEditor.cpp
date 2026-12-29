@@ -143,9 +143,21 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
 void PhisGuitarEditor::pressKeyswitch(int index)
 {
     // 音の処理を直接呼ばず、画面の鍵盤を弾いたことにする → 音を作るスレッドへ安全に届く
-    const int note = phis::Guitar::kKeyswitchFirst + index;
-    processor_.keyboardState.noteOn(1, note, 0.8f);
-    processor_.keyboardState.noteOff(1, note, 0.0f);
+    // 弦のボタンを Shift（または Ctrl）を押しながらクリックすると、いまの指定に足す・外す。
+    // 弦の組は「同時に押したキースイッチ」なので、組の弦を全部まとめて押し直す
+    unsigned keys = 1u << index;
+    constexpr int firstString = phis::Guitar::kNumArticulations;
+    const auto modifiers = juce::ModifierKeys::getCurrentModifiers();
+    if (index >= firstString && index < firstString + phis::Guitar::kNumStrings && (modifiers.isShiftDown() || modifiers.isCtrlDown())) {
+        keys ^= processor_.currentStrings.load() << firstString;
+        if (keys == 0)
+            keys = 1u << (kNumKeyswitches - 1); // 全部外したら自動に戻す
+    }
+    for (int i = 0; i < kNumKeyswitches; ++i)
+        if ((keys >> i & 1u) != 0) {
+            processor_.keyboardState.noteOn(1, phis::Guitar::kKeyswitchFirst + i, 0.8f);
+            processor_.keyboardState.noteOff(1, phis::Guitar::kKeyswitchFirst + i, 0.0f);
+        }
 }
 
 void PhisGuitarEditor::showPage(bool settings)
@@ -180,11 +192,13 @@ void PhisGuitarEditor::timerCallback()
     showModel(model_.getSelectedItemIndex());
     guitarView_.refresh();
     const int articulation = processor_.currentArticulation.load();
-    const int string = processor_.currentString.load(); // -1 = 自動（最後のボタン）
-    const int stringButton = string < 0 ? kNumKeyswitches - 1 : phis::Guitar::kNumArticulations + string;
+    const unsigned strings = processor_.currentStrings.load(); // 1 本 = 1 ビット。0 = 自動（最後のボタン）
+    // ボタンの並びに合わせて、光らせるものを 1 ビットずつにまとめる
+    const unsigned active = 1u << articulation
+                          | (strings == 0 ? 1u << (kNumKeyswitches - 1) : strings << phis::Guitar::kNumArticulations);
     for (int i = 0; i < kNumKeyswitches; ++i)
-        keyswitches_[static_cast<std::size_t>(i)].setToggleState(i == articulation || i == stringButton, juce::dontSendNotification);
-    keyMap_.setActive(articulation, stringButton);
+        keyswitches_[static_cast<std::size_t>(i)].setToggleState((active >> i & 1u) != 0, juce::dontSendNotification);
+    keyMap_.setActive(active);
 }
 
 void PhisGuitarEditor::paint(juce::Graphics& g)
