@@ -49,7 +49,7 @@ private:
     juce::TextButton settingsButton_ { "Settings" };
 
     std::array<Knob, 17> knobs_;
-    std::array<Knob, 11> levelKnobs_; // 3 段目: ピックアップごと・弦ごとの出力 + 弦ノイズ + ハム
+    std::array<Knob, 12> levelKnobs_; // 3 段目: ピックアップごと・弦ごとの出力 + ブラッシングの時間差 + 弦ノイズ + ハム
 
     // ハムの周波数（50 / 60Hz）
     juce::ComboBox humFreq_;

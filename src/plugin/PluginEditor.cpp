@@ -46,11 +46,11 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     }
 
     // 3 段目: 出力のバランス（実機の個体差・ピッキングの癖に合わせる）と、ハム
-    const std::array<Def, 11> levelDefs { {
+    const std::array<Def, 12> levelDefs { {
         { "bridgeLevel", "Bridge PU" }, { "middleLevel", "Middle PU" }, { "neckLevel", "Neck PU" },
         { "str6Level", "6th Str" }, { "str5Level", "5th Str" }, { "str4Level", "4th Str" },
         { "str3Level", "3rd Str" }, { "str2Level", "2nd Str" }, { "str1Level", "1st Str" },
-        { "fingerNoise", "Finger" }, { "hum", "Hum" },
+        { "deadStrum", "Dead Strum" }, { "fingerNoise", "Finger" }, { "hum", "Hum" },
     } };
     for (std::size_t i = 0; i < levelKnobs_.size(); ++i) {
         auto& k = levelKnobs_[i];
@@ -259,7 +259,7 @@ void PhisGuitarEditor::resized()
                                 static_cast<juce::Component*>(&stringMode_) })
         c->setBounds(optionCell.removeFromTop(optionHeight).withSizeKeepingCentre(optionCell.getWidth(), 26));
 
-    // 3 段目: 出力のバランス 9 個 + 弦ノイズ + ハム + ハムの周波数 = 12 列
+    // 3 段目: 出力のバランス 9 個 + ブラッシングの時間差 + 弦ノイズ + ハム + ハムの周波数 = 13 列
     constexpr int humFreqWidth = 88; // 「50 Hz」が切れない幅
     const int levelWidth = (page.getWidth() - humFreqWidth) / static_cast<int>(levelKnobs_.size());
     for (auto& k : levelKnobs_)

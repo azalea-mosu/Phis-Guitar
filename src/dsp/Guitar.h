@@ -67,6 +67,10 @@ struct GuitarParams {
     float muteTouch = 0.6f;          // 0..1 左手の指が弦に触れる強さ（小さいほど節以外の倍音も残る。参照音源と聴き比べて 0.6）
     int stringMode = 0;              // 0 = 自動, 1 = MIDI チャンネルで弦を指定 (ch1 = 1 弦 … ch6 = 6 弦)
 
+    // ブラッシングの和音で、ピックが次の弦に当たるまでの時間 [ミリ秒]。6 弦から順に弾く。0 で全部の弦が同時に鳴る。
+    // 自分の演奏の録音では 5〜10ms だった
+    float strumMs = 7.0f;            // 0..15
+
     bool evenLevels = true;          // 同じベロシティならどの弦・フレットも同じ音量にする（false は測定用: モデルそのままの音量）
 
     // ---- ノイズ ----
@@ -155,6 +159,25 @@ public:
     void resetContactPeaks() { for (auto& st : state_) st.contactPeakMm = 0.0f; }
 
 private:
+    // ハーモニクスの弾き方: どの弦の何フレットを押さえ（0 = 開放）、何番目の倍音を鳴らすか
+    struct HarmonicChoice {
+        int string = -1;
+        int fret = 0;
+        int partial = 2;
+    };
+    // 「この弦をこう弾く」という 1 回ぶんの注文
+    struct PluckRequest {
+        enum class State { none, arrived, scheduled }; // 無し / 届いたばかり（時刻は未定） / at に弾く
+        State state = State::none;
+        std::uint64_t at = 0;        // 弾く時刻（clock_ の値）
+        int fret = 0;
+        int midiNote = 0;
+        float velocity = 0.8f;
+        float gain = 1.0f;           // 和音の中での弦どうしの音量差
+        bool inChord = false;        // 直前の音と同じ和音
+        Articulation articulation = Articulation::normal;
+        HarmonicChoice harmonic;
+    };
     // 弦ごとの演奏状態
     struct StringState {
         std::array<int, kMaxHeldPerString> held {}; // 押さえている鍵盤（最後が今鳴っている音）
@@ -170,6 +193,7 @@ private:
         bool harmonic = false;       // ナチュラルハーモニクス（鍵盤の音とフレットが対応しない）
         float slideFrom = 0.0f, slideTo = 0.0f;
         float slideTime = 0.0f, slideDuration = 0.0f; // 経過 / 全体 [秒]
+        PluckRequest waiting;        // ブラッシングの和音で、ピックが来るのを待っている（いつ・何を弾くか）
         float level = 1.0f, levelTarget = 1.0f; // 音量をそろえる倍率（弾いたときに決まる）
         float bendSemitones = 0.0f;  // 滑らかにしたベンド量
         std::array<float, kNumPickups> pickupRatio {}; // ピックアップ位置 / 振動長
@@ -193,13 +217,10 @@ private:
     void muteString(int stringIndex, int fret); // ノートオフ: 指を触れたまま浮かせて止める
     void setFretGeometry(int stringIndex, int fret);
     void setPickupGeometry(int stringIndex, int fret); // そのうち、ピックアップが見ている位置だけ
-    // ハーモニクスの弾き方: どの弦の何フレットを押さえ（0 = 開放）、何番目の倍音を鳴らすか
-    struct HarmonicChoice {
-        int string = -1;
-        int fret = 0;
-        int partial = 2;
-    };
     HarmonicChoice chooseHarmonic(int midiNote, int onlyString) const; // onlyString: 弦の指定（-1 = 自動）
+    void pluckNow(int stringIndex, const PluckRequest& request); // ピックで弾く
+    void scheduleStrum();                                       // 届いたブラッシングの音に、弾く時刻を割り当てる
+    void playScheduled();                                       // 時刻の来た弦を弾く
     int findSlideString(int midiNote) const;
     void startSlide(int stringIndex, int midiNote, float velocity); // 指を滑らせ始める
     void stopSlide(int stringIndex);
@@ -301,6 +322,9 @@ private:
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
     std::uint64_t clock_ = 0;          // 経過サンプル数
     std::uint64_t lastNoteOnClock_ = 0;
+    int numWaiting_ = 0;               // 弾くのを待っている弦の数（0 なら render は何もしなくてよい）
+    std::uint64_t strumFree_ = 0;      // ピックが次の弦に届く時刻
+    void cancelWaiting(int stringIndex);
     int controlCounter_ = 0;
     std::array<float, 17> channelBend_ {}; // [1..16] 半音
     // トレモロアーム。ブリッジはバネで支えられた重りとして動く

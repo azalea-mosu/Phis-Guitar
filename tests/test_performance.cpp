@@ -362,6 +362,76 @@ void testDeadNote()
     check(g.articulation() == phis::Articulation::normal && rmsDb(y, 0.7, 1.0) > rmsDb(y, 0.0, 0.05) - 25.0, "back to normal: note sustains");
 }
 
+// ブラッシングの和音: 6 弦から順に少しずつ遅れて鳴り、低音弦のほうが大きい
+void testDeadStrum()
+{
+    std::printf("dead note chord (strum)\n");
+    const int chord[6] = { 66, 61, 57, 52, 47, 42 }; // 2F。わざと高い音から届ける
+    phis::GuitarParams p;
+
+    // 弾いた順番と間隔: 各弦が鳴り始めた時刻 = 鳴っている弦の数が増えた時刻
+    auto onsets = [&](float strumMs, bool releaseAtOnce) {
+        p.strumMs = strumMs;
+        auto g = makeGuitar(p);
+        g.noteOn(25, 0.8f);
+        for (const int n : chord)
+            g.noteOn(n, 0.8f);
+        if (releaseAtOnce)
+            for (const int n : chord)
+                g.noteOff(n);
+        std::vector<int> at;
+        float v = 0.0f;
+        for (int i = 0; i < 4800; ++i) {
+            g.render(&v, 1);
+            while (static_cast<int>(at.size()) < g.activeStringCount())
+                at.push_back(i);
+        }
+        return at;
+    };
+    const auto spread = onsets(7.0f, false);
+    bool even = spread.size() == 6 && spread[0] == 0;
+    for (std::size_t i = 1; even && i < spread.size(); ++i)
+        even = spread[i] - spread[i - 1] == static_cast<int>(std::lround(0.007 * kFs));
+    check(even, "first string at once, then one string every 7 ms");
+    check(onsets(7.0f, true) == spread, "very short notes still play all strings");
+    const auto together = onsets(0.0f, false);
+    check(together.size() == 6 && together.back() == 0, "0 ms: all strings together");
+
+    // 最初に鳴るのは 6 弦（音が届いた順ではない）
+    p.strumMs = 15.0f;
+    auto g = makeGuitar(p);
+    g.noteOn(25, 0.8f);
+    for (const int n : chord)
+        g.noteOn(n, 0.8f);
+    float v = 0.0f;
+    g.render(&v, 1);
+    check(g.stringPitchRatio(0) > 0.0f && g.fretDisplay(0).dead && g.fretDisplay(5).dead && g.activeStringCount() == 1, "all strings are shown as dead while waiting");
+
+    // 単音は遅れず、音も和音の設定に左右されない
+    std::vector<float> a, b;
+    for (auto* out : { &a, &b }) {
+        p.strumMs = out == &a ? 0.0f : 7.0f;
+        auto one = makeGuitar(p);
+        one.noteOn(25, 0.8f);
+        one.noteOn(47, 0.8f);
+        run(one, 0.2, out);
+    }
+    check(a == b, "single dead note is not changed");
+
+    // 待っている間に止める・通常の奏法に変えても、変な音が残らない
+    p.strumMs = 15.0f;
+    auto stop = makeGuitar(p);
+    stop.noteOn(25, 0.8f);
+    for (const int n : chord)
+        stop.noteOn(n, 0.8f);
+    run(stop, 0.02);
+    const int started = stop.activeStringCount(); // 20ms の時点で弾いたのは 2 本だけ
+    stop.allNotesOff();
+    std::vector<float> x;
+    run(stop, 0.5, &x);
+    check(started == 2 && stop.activeStringCount() <= started && rmsDb(x, 0.3, 0.5) < rmsDb(x, 0.0, 0.02) - 40.0, "all notes off cancels waiting strings");
+}
+
 // from〜to 秒で一番強い成分の周波数を、f のまわり ±1 半音から探す
 double peakNear(const std::vector<float>& x, double from, double to, double f)
 {
@@ -905,6 +975,7 @@ int main()
     testTouchHarmonics();
     testHum();
     testDeadNote();
+    testDeadStrum();
     testSlide();
     testHarmonics();
     testStringKeyswitch();

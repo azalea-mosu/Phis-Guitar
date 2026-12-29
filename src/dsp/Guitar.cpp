@@ -187,6 +187,12 @@ constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
 // （実機の録音では弦によって 0〜−130 セント。その中ほど）
 constexpr float kDeadPitchCents = -50.0f;
 
+// ブラッシングの和音での、弦どうしの音量差 [dB]（6 弦 → 1 弦）。
+// 1 音ずつ弾くときは、どの弦も同じ音量にしている（evenLevel）。実機でまとめて弾くと低音弦のほうが大きく、
+// 1 本ずつの録音のエネルギーを比べると、そろえた音量との差は +2.4, +3.3, -1.5, -3.6, -0.9, -2.0dB だった。
+// 弦ごとの凸凹は弾き方の偶然も混ざっているので、まっすぐな坂で近似する。平均は scheduleStrum で 0 にそろえる
+constexpr float kStrumTiltDbPerString = -1.0f;
+
 // ---- ハーモニクス ----
 // 触れている時間は「波が何往復するか」で決める。1 往復ごとに節以外の倍音が吸われるので、
 // どの弦でも同じ往復数で同じくらい澄んだ音になる（6 弦開放で 8 往復 = 約 0.1 秒）
@@ -823,6 +829,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         }
         if (from >= 0) {
             auto& st = state_[static_cast<std::size_t>(from)];
+            cancelWaiting(from);
             startSlide(from, midiNote, velocity);
             if (st.numHeld < kMaxHeldPerString)
                 ++st.numHeld;
@@ -856,6 +863,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
             const int current = st.held[static_cast<std::size_t>(st.numHeld - 1)];
             // 上がる = ハンマリング（指で叩く）、下がる = プリング（指ではじく）
             const float strength = (midiNote > current ? 0.35f : 0.5f) * velocity;
+            cancelWaiting(legatoString);
             playLegato(legatoString, midiNote, strength);
             if (st.numHeld < kMaxHeldPerString)
                 st.held[static_cast<std::size_t>(st.numHeld++)] = midiNote;
@@ -909,6 +917,51 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     state_[si].harmonic = natural;
     state_[si].harmonicPartial = natural ? harmonic.partial : 0;
 
+
+    PluckRequest request;
+    request.fret = fret;
+    request.midiNote = midiNote;
+    request.velocity = velocity;
+    request.articulation = articulation_;
+    request.harmonic = harmonic;
+
+    auto& st = state_[si];
+    st.held[0] = midiNote; // 弾き直したら、それまで押さえていた音はこの弦から外れる
+    st.numHeld = 1;
+    st.channel = std::clamp(channel, 1, 16);
+    st.velocity = velocity;
+    st.pendingRelease = false;
+    st.lastNoteOn = clock_;
+    ++st.pluckCount;
+    lastString_ = s;
+
+
+    cancelWaiting(s);
+    if (dead && params_.strumMs > 0.0f) {
+        // ブラッシングはすぐには弾かない。同時に打ち込まれた和音は 1 音ずつ続けて届くので、
+        // 全部そろってから（次の render の始めに）低音弦から順に弾く。1 音だけなら遅れは無い
+        request.state = PluckRequest::State::arrived;
+        request.inChord = partOfChord;
+        st.waiting = request;
+        ++numWaiting_;
+        if (strings_[si].isActive() && !strings_[si].isDead())
+            strings_[si].release(0.0f); // ピックより先に左手が触れるので、鳴っていた音はここで止まる
+    } else {
+        pluckNow(s, request);
+    }
+}
+
+void Guitar::pluckNow(int s, const PluckRequest& request)
+{
+    const auto si = static_cast<std::size_t>(s);
+    const int fret = request.fret;
+    const int midiNote = request.midiNote;
+    const float velocity = request.velocity;
+    const HarmonicChoice& harmonic = request.harmonic;
+    const bool natural = harmonic.string >= 0;
+    const bool dead = request.articulation == Articulation::deadNote;
+    const bool pinch = request.articulation == Articulation::pinchHarmonic;
+
     PluckParams p;
     p.velocity = velocity;
     p.pluckPosition = pickPositionFor(s, fret);
@@ -925,7 +978,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     p.hardShelfDb = kHardShelfDb[si];
     p.hardShelfHz = kHardShelfHz[si];
     p.hardGain = kHardGain[si];
-    if (natural || articulation_ == Articulation::pinchHarmonic || articulation_ == Articulation::slide)
+    if (natural || pinch || request.articulation == Articulation::slide)
         p.jitter = 0.0f; // 音量まで揺れてしまう奏法（スライドは、出発点の揺れが着いた後まで残る）
     else if (dead)
         p.jitter = 0.3f;
@@ -949,7 +1002,7 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
         // 高い倍音ほどブリッジ寄りを弾く。n 倍音が一番大きく振れるのは、ブリッジから 1/(2n) の点。
         // いつもの位置のままだと、5 倍音の節（1/5）の近くを弾いてしまい、ほとんど鳴らなかった
         p.pluckPosition = std::min(p.pluckPosition, 0.5f / static_cast<float>(harmonic.partial));
-    } else if (articulation_ == Articulation::pinchHarmonic) {
+    } else if (pinch) {
         // 親指のあたりにある節のうち、一番近いもの。奏者は「よく鳴る点」を探して弾くので、ぴったり節に触れるとする。
         // 押さえるフレットで弦の長さが変わるので、同じ手の位置でも出る倍音は変わる（実際のギターと同じ）
         const float lengthMm = static_cast<float>(kScaleLengthM) * 1000.0f * std::exp2(-static_cast<float>(fret) / 12.0f);
@@ -976,21 +1029,65 @@ void Guitar::noteOn(int midiNote, float velocity, int channel)
     }
 
     auto& st = state_[si];
-    const bool pinch = articulation_ == Articulation::pinchHarmonic;
-    st.levelTarget = dead    ? evenLevel(1, s, fret, velocity)
+    st.levelTarget = dead    ? evenLevel(1, s, fret, velocity) * request.gain
                    : natural ? evenLevel(2, s, midiNote - specs_[si].openNote - 12, velocity)
                              : evenLevel(pinch ? 3 : 0, s, fret, velocity);
     if (!wasActive)
         st.level = st.levelTarget; // 鳴っていた弦なら、render の中で約 1ms かけて移る
-    st.held[0] = midiNote; // 弾き直したら、それまで押さえていた音はこの弦から外れる
-    st.numHeld = 1;
-    st.channel = std::clamp(channel, 1, 16);
-    st.velocity = velocity;
-    st.pendingRelease = false;
-    st.lastNoteOn = clock_;
-    ++st.pluckCount;
     st.contactPeakMm = 0.0f;
-    lastString_ = s;
+}
+
+void Guitar::cancelWaiting(int stringIndex)
+{
+    auto& w = state_[static_cast<std::size_t>(stringIndex)].waiting;
+    if (w.state != PluckRequest::State::none)
+        --numWaiting_;
+    w.state = PluckRequest::State::none;
+}
+
+void Guitar::scheduleStrum()
+{
+    // いっしょに届いた音の数と、坂をつけたときのエネルギーの平均
+    int count = 0;
+    float power = 0.0f;
+    const auto tilt = [](std::size_t s) { return std::pow(10.0f, kStrumTiltDbPerString * (static_cast<float>(s) - 2.5f) / 20.0f); };
+    for (std::size_t s = 0; s < state_.size(); ++s)
+        if (state_[s].waiting.state == PluckRequest::State::arrived) {
+            ++count;
+            power += tilt(s) * tilt(s);
+        }
+    if (count == 0)
+        return;
+    const auto step = static_cast<std::uint64_t>(std::lround(params_.strumMs * 0.001 * sampleRate_));
+    for (std::size_t s = 0; s < state_.size(); ++s) { // 配列は 6 弦 → 1 弦の順
+        auto& w = state_[s].waiting;
+        if (w.state != PluckRequest::State::arrived)
+            continue;
+        // 弦どうしの差だけをつけて、和音全体の音量は変えない。
+        // 手弾きの和音はばらばらに届き、何本になるか分からないので、6 本そろうとみなす（坂の真ん中がほぼ 0dB）
+        if (count > 1)
+            w.gain = tilt(s) / std::sqrt(power / static_cast<float>(count));
+        else if (w.inChord)
+            w.gain = tilt(s);
+        // ピックが前の弦から移ってくるまで待つ。間が空いていれば（ふつうの単音なら）すぐ弾く
+        w.at = std::max(clock_, strumFree_);
+        strumFree_ = w.at + step;
+        w.state = PluckRequest::State::scheduled;
+    }
+}
+
+void Guitar::playScheduled()
+{
+    for (std::size_t s = 0; s < state_.size(); ++s) {
+        auto& st = state_[s];
+        if (st.waiting.state != PluckRequest::State::scheduled || clock_ < st.waiting.at)
+            continue;
+        const PluckRequest request = st.waiting;
+        cancelWaiting(static_cast<int>(s));
+        pluckNow(static_cast<int>(s), request);
+        if (st.numHeld == 0 && !st.pendingRelease)
+            strings_[s].release(0.0f); // 待っている間に鍵盤が離されていた。ブラッシングなので音の長さは変わらない
+    }
 }
 
 void Guitar::noteOff(int midiNote, int channel)
@@ -1021,7 +1118,7 @@ void Guitar::noteOff(int midiNote, int channel)
                 playLegato(static_cast<int>(s), st.held[static_cast<std::size_t>(st.numHeld - 1)], 0.5f * st.velocity);
         } else if (sustain_) {
             st.pendingRelease = true; // ペダルを離すまで鳴らし続ける
-        } else {
+        } else if (st.waiting.state == PluckRequest::State::none) { // まだ弾いていない弦は、弾いてから playScheduled で止める
             stopSlide(static_cast<int>(s));
             if (st.harmonic)
                 strings_[s].release(); // 節に触れて止めるとまた鳴ってしまうので、手のひらで止める
@@ -1043,7 +1140,8 @@ FretDisplay Guitar::fretDisplay(int stringIndex) const
 {
     const auto si = static_cast<std::size_t>(stringIndex);
     const auto& st = state_[si];
-    return { st.numHeld > 0 || st.pendingRelease, strings_[si].isDead(), st.fret, st.harmonic ? st.harmonicPartial : 0, st.pluckCount };
+    const bool dead = strings_[si].isDead() || st.waiting.state != PluckRequest::State::none;
+    return { st.numHeld > 0 || st.pendingRelease, dead, st.fret, st.harmonic ? st.harmonicPartial : 0, st.pluckCount };
 }
 
 void Guitar::pitchBend(int channel, float value)
@@ -1073,7 +1171,8 @@ void Guitar::sustainPedal(bool down)
         return;
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         if (state_[s].pendingRelease && state_[s].numHeld == 0) {
-            strings_[s].release(); // ペダル（レットリング）の後は手のひらでまとめて止める想定
+            if (state_[s].waiting.state == PluckRequest::State::none)
+                strings_[s].release(); // ペダル（レットリング）の後は手のひらでまとめて止める想定
             state_[s].pendingRelease = false;
         }
     }
@@ -1083,6 +1182,7 @@ void Guitar::allNotesOff()
 {
     for (std::size_t s = 0; s < strings_.size(); ++s) {
         stopSlide(static_cast<int>(s));
+        cancelWaiting(static_cast<int>(s));
         strings_[s].release();
         state_[s].numHeld = 0;
         state_[s].pendingRelease = false;
@@ -1270,7 +1370,11 @@ float Guitar::renderHumSample()
 
 void Guitar::render(float* out, int numSamples)
 {
+    if (numWaiting_ > 0)
+        scheduleStrum();
     for (int i = 0; i < numSamples; ++i) {
+        if (numWaiting_ > 0)
+            playScheduled();
         if (--controlCounter_ <= 0) {
             updateControls();
             controlCounter_ = GuitarString::kControlInterval;

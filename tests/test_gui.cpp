@@ -132,7 +132,7 @@ void testModel(int model, const juce::String& imagePath)
     for (auto* child : editor->getChildren())
         if (child->isVisible() && childrenOf<juce::Slider>(*child).size() > 5) {
             checkChildren(*child);
-            check(childrenOf<juce::Slider>(*child).size() == 28, "28 knobs on the settings page");
+            check(childrenOf<juce::Slider>(*child).size() == 29, "29 knobs on the settings page");
         }
     writeImage(*editor, suffix("_settings.png"));
 

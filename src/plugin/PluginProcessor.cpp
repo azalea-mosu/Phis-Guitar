@@ -33,6 +33,7 @@ constexpr const char* fretBuzz = "fretBuzz";
 constexpr const char* sympathetic = "sympathetic";
 constexpr const char* hum = "hum";
 constexpr const char* fingerNoise = "fingerNoise";
+constexpr const char* deadStrum = "deadStrum";
 constexpr const char* humFreq = "humFreq";
 constexpr const char* pickupLevel[3] = { "bridgeLevel", "middleLevel", "neckLevel" };
 constexpr const char* stringLevel[6] = { "str6Level", "str5Level", "str4Level", "str3Level", "str2Level", "str1Level" };
@@ -71,6 +72,7 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     sympatheticParam_ = apvts.getRawParameterValue(ids::sympathetic);
     humParam_ = apvts.getRawParameterValue(ids::hum);
     fingerNoiseParam_ = apvts.getRawParameterValue(ids::fingerNoise);
+    deadStrumParam_ = apvts.getRawParameterValue(ids::deadStrum);
     humFreqParam_ = apvts.getRawParameterValue(ids::humFreq);
     for (int k = 0; k < 3; ++k)
         pickupLevelParam_[k] = apvts.getRawParameterValue(ids::pickupLevel[k]);
@@ -178,6 +180,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
         ParameterID { ids::hum, 1 }, "Hum", NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::fingerNoise, 1 }, "Finger Noise", NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
+    // ブラッシングの和音で、ピックが次の弦に当たるまでの時間。0 で全部同時
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID { ids::deadStrum, 1 }, "Dead Strum",
+        NormalisableRange<float>(0.0f, 15.0f, 0.1f), phis::GuitarParams {}.strumMs, AudioParameterFloatAttributes().withLabel("ms")));
     layout.add(std::make_unique<AudioParameterChoice>(
         ParameterID { ids::humFreq, 1 }, "Hum Freq", StringArray { "50 Hz", "60 Hz" }, 0));
 
@@ -310,6 +316,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.sympathetic = sympatheticParam_->load();
     params.humLevel = humParam_->load();
     params.fingerNoise = fingerNoiseParam_->load();
+    params.strumMs = deadStrumParam_->load();
     params.humFreqHz = humFreqParam_->load() > 0.5f ? 60 : 50;
     for (std::size_t k = 0; k < 3; ++k)
         params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
