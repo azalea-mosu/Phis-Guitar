@@ -5,26 +5,27 @@
 
 namespace {
 // ---- 座標 ----
-// ミリ単位。原点 = ブリッジ（サドル）の真ん中、x = ナットの方向、y = 1 弦の方向（画面では下）
+// ミリ単位。原点 = ブリッジ（サドル）の真ん中、x = ナットの方向、y = 1 弦の方向。
+// 画面では 180 度回して、ネックを左、1 弦を上にする（TAB 譜と同じ並び。左右だけを反転すると左利き用のギターになってしまう）
 constexpr float kScaleMm = 648.0f;
-constexpr float kLeftMm = -128.0f;   // 画面の左端
-constexpr float kRightMm = 690.0f;   // 画面の右端（ナットの少し先でヘッドを切る）
+constexpr float kBodyEndMm = -128.0f; // 画面の右端
+constexpr float kHeadEndMm = 690.0f;  // 画面の左端（ナットの少し先でヘッドを切る）
 constexpr float kFooterHeight = 38.0f; // 下の欄（弦ごとのフレット）
 
-float pixelsPerMm(float width) { return width / (kRightMm - kLeftMm); }
+float pixelsPerMm(float width) { return width / (kHeadEndMm - kBodyEndMm); }
 
 // ミリの座標を画面の座標に変える
 juce::AffineTransform toScreen(juce::Rectangle<int> bounds)
 {
     const float scale = pixelsPerMm(static_cast<float>(bounds.getWidth()));
     const float centre = 0.5f * (static_cast<float>(bounds.getHeight()) - kFooterHeight);
-    return juce::AffineTransform::scale(scale).translated(-kLeftMm * scale, centre);
+    return juce::AffineTransform::scale(-scale).translated(kHeadEndMm * scale, centre);
 }
 
 float fretX(int fret) { return kScaleMm * std::exp2(-static_cast<float>(fret) / 12.0f); }
 float boardHalfWidth(float x) { return juce::jmap(x, 182.0f, kScaleMm, 28.0f, 21.0f); }
 
-// 弦は 6 弦（番号 0）が上。間隔はブリッジで 10.4mm、ナットで 7mm
+// 間隔はブリッジで 10.4mm、ナットで 7mm
 float stringY(int string, float x)
 {
     const float spacing = juce::jmap(x, 0.0f, kScaleMm, 10.4f, 7.0f);
@@ -79,7 +80,7 @@ juce::Path telePickguard()
 void fillMetal(juce::Graphics& g, const juce::Path& path)
 {
     const auto b = path.getBounds();
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff1f3f5), b.getTopLeft(), juce::Colour(0xff8d949c), b.getBottomLeft(), false));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff1f3f5), b.getBottomLeft(), juce::Colour(0xff8d949c), b.getTopLeft(), false));
     g.fillPath(path);
     g.setColour(juce::Colour(0x90303336));
     g.strokePath(path, juce::PathStrokeType(0.6f));
@@ -141,9 +142,9 @@ void drawNeck(juce::Graphics& g, bool maple)
     board.lineTo(end, boardHalfWidth(end));
     board.closeSubPath();
     g.setColour(juce::Colours::black.withAlpha(0.35f)); // 影
-    g.fillPath(board, juce::AffineTransform::translation(0.0f, 3.0f));
+    g.fillPath(board, juce::AffineTransform::translation(0.0f, -3.0f));
     const auto wood = maple ? juce::Colour(0xffe2b46c) : juce::Colour(0xff4b2e20);
-    g.setGradientFill(juce::ColourGradient(wood.brighter(0.12f), 0, -28, wood.darker(0.18f), 0, 28, false));
+    g.setGradientFill(juce::ColourGradient(wood.brighter(0.12f), 0, 28, wood.darker(0.18f), 0, -28, false));
     g.fillPath(board);
 
     // ポジションマーク
@@ -167,14 +168,14 @@ void drawNeck(juce::Graphics& g, bool maple)
     g.fillRect(juce::Rectangle<float>(4.0f, 42.0f).withCentre({ kScaleMm + 2.0f, 0.0f }));
 }
 
-// 弦の下にフレットの番号
-void drawFretNumbers(juce::Graphics& g)
+// 指板の下にフレットの番号。文字まで逆さにならないよう、位置だけを画面の座標に直して描く
+void drawFretNumbers(juce::Graphics& g, const juce::AffineTransform& transform)
 {
-    g.setFont(juce::Font(juce::FontOptions(9.0f)));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
     g.setColour(juce::Colour(0xffe3e6ea));
     for (const int fret : { 1, 3, 5, 7, 9, 12, 15 }) {
-        const float x = 0.5f * (fretX(fret) + fretX(fret - 1));
-        g.drawText(juce::String(fret), juce::Rectangle<float>(20.0f, 11.0f).withCentre({ x, 34.0f }), juce::Justification::centred, false);
+        const auto centre = juce::Point<float>(0.5f * (fretX(fret) + fretX(fret - 1)), -34.0f).transformedBy(transform);
+        g.drawText(juce::String(fret), juce::Rectangle<float>(26.0f, 14.0f).withCentre(centre), juce::Justification::centred, false);
     }
 }
 
@@ -193,7 +194,7 @@ void drawStrat(juce::Graphics& g, int selector)
 
     const auto guard = stratPickguard();
     g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillPath(guard, juce::AffineTransform::translation(0.0f, 2.0f));
+    g.fillPath(guard, juce::AffineTransform::translation(0.0f, -2.0f));
     g.setColour(juce::Colour(0xfff1eee2));
     g.fillPath(guard);
     g.setColour(juce::Colour(0xff77756c));
@@ -225,7 +226,7 @@ void drawTele(juce::Graphics& g, int selector)
 
     const auto guard = telePickguard();
     g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillPath(guard, juce::AffineTransform::translation(0.0f, 2.0f));
+    g.fillPath(guard, juce::AffineTransform::translation(0.0f, -2.0f));
     g.setColour(juce::Colour(0xff1b1b1d));
     g.fillPath(guard);
     g.setColour(juce::Colour(0xff55565a));
@@ -296,17 +297,18 @@ void GuitarView::Look::drawLinearSlider(juce::Graphics& g, int x, int y, int wid
 void GuitarView::Body::paint(juce::Graphics& g)
 {
     // 黒いボディの縁が沈まないよう、ギターの後ろを少し明るくする
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff69707b), 0.35f * static_cast<float>(getWidth()), 0.45f * static_cast<float>(getHeight()),
-                                           juce::Colour(0xff24262a), 0.35f * static_cast<float>(getWidth()), 1.3f * static_cast<float>(getHeight()), true));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff69707b), 0.65f * static_cast<float>(getWidth()), 0.45f * static_cast<float>(getHeight()),
+                                           juce::Colour(0xff24262a), 0.65f * static_cast<float>(getWidth()), 1.3f * static_cast<float>(getHeight()), true));
     g.fillAll();
+    const auto transform = toScreen(getLocalBounds());
+    drawFretNumbers(g, transform);
     juce::Graphics::ScopedSaveState saved(g); // この関数を抜けると、座標の変換が元に戻る
-    g.addTransform(toScreen(getLocalBounds()));
+    g.addTransform(transform);
     if (tele)
         drawTele(g, selector);
     else
         drawStrat(g, selector);
     drawNeck(g, tele);
-    drawFretNumbers(g);
 }
 
 void GuitarView::Strings::paint(juce::Graphics& g)
@@ -324,13 +326,25 @@ void GuitarView::Strings::paint(juce::Graphics& g)
                 g.setColour(colour);
                 g.drawLine(from, stringY(s, from), to, stringY(s, to), thickness);
             };
-            line(0.0f, kScaleMm + 42.0f, juce::Colour(s < 3 ? 0xffb9a27a : 0xffd8dde2), width);
+            const float stopped = fretX(st.fret);
+            // 振動している部分は、弦の後ろを光らせる。弦そのものを塗ると、プレーン弦まで巻弦のような色に見えた
+            if (st.held)
+                line(0.0f, stopped, lit.withAlpha(0.75f), width + 3.0f);
+            const float end = kScaleMm + 42.0f;
+            if (!st.held)
+                line(0.0f, end, juce::Colours::black.withAlpha(0.45f), width + 0.7f); // 白いピックガードの上でも見えるように
+            if (s < 3) { // 6〜4 弦は巻弦: 暗い地に、巻線の縞を重ねる
+                line(0.0f, end, juce::Colour(0xff6f5a3a), width);
+                g.setColour(juce::Colour(0xffe0c795));
+                const float dashes[] { 0.9f, 0.9f };
+                g.drawDashedLine({ 0.0f, stringY(s, 0.0f), end, stringY(s, end) }, dashes, 2, width);
+            } else { // 3〜1 弦は巻いていないプレーン弦: なめらかな銀色
+                line(0.0f, end, juce::Colour(0xfff0f3f6), width);
+            }
             if (!st.held)
                 continue;
 
             // 押さえる位置。フレットのすぐ手前（ナット側）。ハーモニクスは、触れる節の真上
-            const float stopped = fretX(st.fret);
-            line(0.0f, stopped, lit, width + 0.7f); // 振動している部分
             float x = st.fret > 0 ? stopped + 0.4f * (fretX(st.fret - 1) - stopped) : kScaleMm + 9.0f;
             if (st.partial > 1)
                 x = stopped * (1.0f - 1.0f / static_cast<float>(st.partial));
@@ -410,7 +424,7 @@ GuitarView::GuitarView(PhisGuitarProcessor& p)
     volume_.setName("VOL");
     tone2_.setName("T2");
 
-    // セレクターは横に動くスライダー。左 = ブリッジ側（実物のレバーと同じ向き）
+    // セレクターは横に動くスライダー。値は左 = ブリッジだが、絵ではブリッジが右なので、部品ごと 180 度回す（resized）
     const auto addSelector = [&](juce::Slider& s, const char* id, std::unique_ptr<Attachment>& attachment) {
         s.setSliderStyle(juce::Slider::LinearHorizontal);
         s.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
@@ -471,6 +485,10 @@ void GuitarView::resized()
         place(volume_, 44.0f, 76.0f, knob, knob);
         place(tone1_, 6.0f, 98.0f, knob, knob);
         place(tone2_, -33.0f, 118.0f, knob, knob);
+    }
+    for (auto* s : { &stratSelector_, &teleSelector_ }) { // 描画もマウスの位置も一緒に回る
+        const auto centre = s->getBounds().toFloat().getCentre();
+        s->setTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::pi, centre.x, centre.y));
     }
 }
 
