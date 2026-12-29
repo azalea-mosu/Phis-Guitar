@@ -1,7 +1,7 @@
 # Phis Guitar
 
 物理モデリングによるエレキギター音源（VST3 / Windows / Cubase 向け、個人用）。
-ストラトキャスターとテレキャスターを切り替えて使える。
+ストラトキャスターとテレキャスターを切り替えて使える。現在のバージョンは **1.0.0**（番号は `CMakeLists.txt` の `project(... VERSION ...)` で決まる）。
 
 - 設計要綱: [docs/spec.md](docs/spec.md)
 - コード解説: [docs/learning/](docs/learning/)
