@@ -23,8 +23,15 @@ jobs:
         # 全ターゲット（プラグイン、ツール、テスト）をビルド。テストを追加しても漏れない
         run: cmake --build build --config Release --parallel
 
-      - name: Test (DSP)
+      - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+
+      # 画面の画像。テストに落ちたときこそ見たいので、必ず残す
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gui-screenshot
+          path: build/gui.png
 
       - name: Render demo WAV
         run: build/Release/phis_render.exe demo.wav 48000

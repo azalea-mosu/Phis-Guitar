@@ -102,4 +102,11 @@ if(PHIS_BUILD_PLUGIN)
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags
     )
+
+    # GUI の配置のテスト。プラグイン本体（共有コードのライブラリ）をそのままリンクする
+    add_executable(phis_tests_gui tests/test_gui.cpp)
+    target_include_directories(phis_tests_gui PRIVATE src $<TARGET_PROPERTY:PhisGuitar,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(phis_tests_gui PRIVATE $<TARGET_PROPERTY:PhisGuitar,COMPILE_DEFINITIONS>)
+    target_link_libraries(phis_tests_gui PRIVATE PhisGuitar phis_dsp)
+    add_test(NAME gui_layout COMMAND phis_tests_gui ${CMAKE_BINARY_DIR}/gui.png)
 endif()
