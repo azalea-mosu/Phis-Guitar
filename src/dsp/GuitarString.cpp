@@ -103,10 +103,12 @@ constexpr float kPalmMuteT60High = 0.04f;
 // ---- ブラッシング（左手で弦に触れたまま弾く）----
 // 開放弦の 2 か所に指が触れている、とみなす: 指示されたフレットと、そこから 3 半音ナット寄り（指には幅がある）。
 // 指は柔らかいので、波の一部は跳ね返り、一部は吸われ、残りは通り抜ける（GuitarString.h の Finger の説明）。
-// 値は、自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）と、帯域 × 時間で比べて決めた
+// 値は、自分のストラトのブラッシングの録音（3・5 フレット付近、各弦 5 回）と、帯域 × 時間で比べて決めた
 constexpr double kFingerSpreadSemitones = 3.0;
-constexpr double kFingerResistance = 2.4; // 振動を吸う強さ（弦のインピーダンスの 2 倍 = 1）
-constexpr double kFingerSpringHz = 580.0; // ばねの強さ。これ ÷ (1 + 抵抗) ≈ 170Hz より低い音は、ばねが勝ってよく跳ね返る
+// 指の強さは、弦のインピーダンス（動かしにくさ）の 2 倍を 1 として表す。指そのものは同じでも、軽い弦から見るほど
+// 固い: 1 弦のインピーダンスは 6 弦の約 1/4 なので、値は 4 倍になる（placeFingers で割る）。下は 6 弦での値
+constexpr double kFingerResistance = 0.97; // 振動を吸う強さ
+constexpr double kFingerSpringHz = 360.0;  // ばねの強さ。これ ÷ (1 + 抵抗) ≈ 180Hz（1 弦では 300Hz）より低い音は、よく跳ね返る
 // 指以外（寝かせた指の腹や手のひら）が全体を消す分。高い音ほど速い:
 //   速さ [dB/ミリ秒] = kDeadRate × (周波数 / kDeadRateHz) ^ kDeadRatePower
 constexpr double kDeadRate = 0.38;
@@ -769,8 +771,8 @@ void GuitarString::placeFingers()
 
     // W(s) = s / ((1 + R)s + K) を双一次変換（s → c·(1 - z^-1)/(1 + z^-1)）
     const double c = 2.0 * sampleRate_;
-    const double top = (1.0 + kFingerResistance) * c;
-    const double k = 2.0 * kPi * kFingerSpringHz;
+    const double top = (1.0 + kFingerResistance / impedance_) * c;
+    const double k = 2.0 * kPi * kFingerSpringHz / impedance_;
     for (auto& pol : pol_) {
         if (on && !pol.fingersOn) { // 前に使ったときの波が残っていると雑音になる
             for (auto* line : { &pol.toNut, &pol.toBridge, &pol.beyond })

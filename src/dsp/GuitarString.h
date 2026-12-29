@@ -116,10 +116,12 @@ public:
     void setFrettedLoss(const FrettedLoss& loss) { fretted_ = loss; }
     // ブラッシング: 左手の指が弦に軽く触れたまま（フレットには押し付けない）弾く。pluck の前に呼ぶ。
     // openHz: 開放弦の高さ。指の先（ナット側）の弦の長さを知るのに使う
-    void setDead(bool dead, float openHz = 0.0f)
+    // impedance: 弦の動かしにくさ（6 弦 = 1）。同じ指でも、軽い弦から見るほど固い
+    void setDead(bool dead, float openHz = 0.0f, float impedance = 1.0f)
     {
         dead_ = dead;
         openHz_ = openHz;
+        impedance_ = impedance;
     }
     bool isDead() const { return dead_; }
     // フレットへの当たり（縦の振動だけ）。押さえたフレットよりブリッジ側のフレットの位置と、そこでの隙間。
@@ -350,6 +352,7 @@ private:
 
     DecayParams decay_;
     float palmMute_ = 0.0f;
+    float impedance_ = 1.0f;      // 弦のインピーダンス（6 弦 = 1。ブラッシングのときだけ使う）
     float openHz_ = 0.0f;         // 開放弦の高さ（ブラッシングのときだけ使う）
     bool dead_ = false; // 左手の指が弦に触れている（ブラッシング）
     FrettedLoss fretted_;

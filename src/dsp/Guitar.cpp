@@ -183,9 +183,10 @@ constexpr float kTensionDisplacementPower = 3.0f;
 
 // ブラッシングのときの、上の kFrettedPluckLevelDb の代わり [dB]。持続音が無いので、同じ補正では 1 弦が 6dB ほど小さすぎた
 constexpr float kDeadPluckLevelDb[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -5.0f };
-// ブラッシングの音程のずれ [セント]。指は柔らかく、波が少し先まで入り込むので、触れたフレットの音より低くなる
-// （実機の録音では弦によって 0〜−130 セント）。録音に一番近くなる値
-constexpr float kDeadPitchCents = -80.0f;
+// ブラッシングで指が触れる位置のずれ [セント]。指はフレットの金属の真上ではなく、押さえるときと同じように手前
+// （ナット寄り）に触れるので、指示されたフレットの音より低くなる。これとは別に、指が柔らかい分でも数十セント下がる。
+// 録音で触れていた位置（3・5 フレット付近とみている）は確実には分からないので、およその値
+constexpr float kDeadPitchCents = -100.0f;
 
 // ブラッシングの和音での、弦どうしの音量差 [dB]（6 弦 → 1 弦）。
 // 1 音ずつ弾くときは、どの弦も同じ音量にしている（evenLevel）。実機でまとめて弾くと低音弦のほうが大きく、
@@ -996,7 +997,7 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
 
     const bool wasActive = strings_[si].isActive();
     strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
-    strings_[si].setDead(dead, midiToHz(specs_[si].openNote));
+    strings_[si].setDead(dead, midiToHz(specs_[si].openNote), bridgeImpedance_[si]);
     // ---- ハーモニクス: 触れる位置（ブリッジからの割合）----
     float touch = 0.0f;
     if (natural) {
