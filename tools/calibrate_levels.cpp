@@ -3,6 +3,7 @@
 //
 //   phis_calibrate_levels src/dsp/LevelTable.h          全部測り直す
 //   phis_calibrate_levels src/dsp/LevelTable.h tele     テレだけ測り直す（ストラトは今の表のまま）
+//   phis_calibrate_levels src/dsp/LevelTable.h dead     ブラッシングだけ測り直す（ほかの奏法は今の表のまま）
 //
 // 全部の弦・フレット・ベロシティを弾いてラウドネス（耳の感じる音量）を測り、
 // 「同じベロシティならどの音も同じ音量」になるように足し引きする量 [dB] を表にする。
@@ -87,7 +88,9 @@ int main(int argc, char** argv)
     }
     constexpr int numVelocities = static_cast<int>(phis::kLevelVelocities.size());
     static double level[kNumKinds][kNumSelectors][numVelocities][6][23];
-    const int firstSelector = argc > 2 && std::string_view(argv[2]) == "tele" ? 5 : 0; // これより前は今の表を写す
+    const std::string_view only = argc > 2 ? argv[2] : "";
+    // 測り直す組か。そうでない組は今の表を写す
+    auto measured = [&](int kind, int selector) { return (only != "tele" || selector >= 5) && (only != "dead" || kind == 1); };
     // 1 本の弦の 1 つのベロシティを仕事の単位にして、CPU のコア数だけ並行して測る
     std::atomic<int> next { 0 };
     std::vector<std::thread> workers;
@@ -97,7 +100,7 @@ int main(int argc, char** argv)
                 for (int f = 0; f <= phis::Guitar::kNumFrets; ++f) {
                     const int s = job % 6, v = job / 6 % numVelocities, sel = job / 6 / numVelocities % kNumSelectors,
                               kind = job / 6 / numVelocities / kNumSelectors;
-                    if (sel >= firstSelector)
+                    if (measured(kind, sel))
                         level[kind][sel][v][s][f] = measure(kind, s, f, phis::kLevelVelocities[static_cast<std::size_t>(v)], sel + 1);
                 }
         });
@@ -134,7 +137,7 @@ int main(int argc, char** argv)
                 for (const auto& s : level[kind][sel][v]) {
                     std::fprintf(out, "        {");
                     for (int f = 0; f < 23; ++f)
-                        std::fprintf(out, "%s%d", f ? ", " : " ", sel < firstSelector ? phis::kLevelTable[kind][sel][v][string][f] : static_cast<int>(std::lround(10.0 * (mean - s[f]))));
+                        std::fprintf(out, "%s%d", f ? ", " : " ", !measured(kind, sel) ? phis::kLevelTable[kind][sel][v][string][f] : static_cast<int>(std::lround(10.0 * (mean - s[f]))));
                     std::fprintf(out, " },\n");
                     ++string;
                 }

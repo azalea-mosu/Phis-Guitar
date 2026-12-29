@@ -100,14 +100,16 @@ constexpr float kReleaseT60High = 0.03f;
 constexpr float kPalmMuteT60 = 0.35f;
 constexpr float kPalmMuteT60High = 0.04f;
 
-// ブラッシング（左手で弦に触れたまま弾く）: 波が 1 往復するたびに指が吸い取る量 [dB]。
-// 減衰「時間」ではなく「1 往復あたり」で決めるのは、指は波が通るたびに一定の割合を吸うため。
-// 周期の長い低音弦ほど「ボッ」と長めに、高音弦ほど「チッ」と短くなる。
-// 柔らかい指は細かい振動ほどよく吸うので、高域は多めにする。
-// 自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）を倍音ごとに測ると、1 往復で
-// 基音は 1.0〜2.9dB（中央値 約 2dB）、2 倍音より上は 3〜4dB 失っていて、弦による決まった差はなかった。
-constexpr double kDeadLossDb = 2.2;     // 基音
-constexpr double kDeadLossHighDb = 3.5; // 4kHz
+// ブラッシング（左手で弦に触れたまま弾く）: 指が振動を吸い取る速さ。
+//   速さ [dB/ミリ秒] = kDeadRate × (周波数 / kDeadRateHz) ^ kDeadRatePower
+// 柔らかい指は細かい振動ほどよく吸うので、高い音ほど速く消える（「ボ」が「チャッ」より長く残る）。
+// 自分のストラトのブラッシングの録音（2・4 フレット付近、各弦 5 回）を周波数帯と時間に分けて測ると、
+// 200Hz で約 0.5、1kHz で約 0.9、3kHz で約 1.6 dB/ms（弦と触れ方によって 2 倍ほどの幅がある）。下の値は全体の差が最小になる所。
+// 以前は「1 往復ごとに 2.2dB（4kHz は 3.5dB）」としていたが、それでは低音弦の高域が実機の何倍も長く残った。
+constexpr double kDeadRate = 0.9;       // kDeadRateHz での速さ [dB/ms]
+constexpr double kDeadRateHz = 900.0;
+constexpr double kDeadRatePower = 0.6;  // 周波数が 2 倍になると約 1.5 倍速く消える
+constexpr double kDeadHighHz = 4000.0;  // 損失フィルタを合わせる 3 点のうち一番上（下は基音、真ん中は kDeadRateHz）
 
 // フレットに当たったときの音量の埋め合わせで、音量を測る時定数 [秒]
 constexpr double kMakeupSec = 0.015;
@@ -515,8 +517,18 @@ void GuitarString::configureLoss(Polarization& pol, bool immediate)
     LossFilter::Coefficients c;
     const double fw1 = w1 * fs / (2.0 * kPi);
     if (dead_) {
-        // 鍵盤を離しても指はもう触れているので、released_ かどうかでは変わらない
-        c = LossFilter::design2(w0, std::pow(10.0, -kDeadLossDb / 20.0), w1, std::pow(10.0, -kDeadLossHighDb / 20.0));
+        // 鍵盤を離しても指はもう触れているので、released_ かどうかでは変わらない。
+        // 速さ [dB/ms] × 1 周の時間 [ms] = 1 周で失う量 [dB]。基音・中域・高域の 3 点でこの量に合わせる。
+        // 高いフレットでは基音が中域の点に近づくので、上の 2 点を基音の 2 倍・4 倍までずらす
+        const double fMid = std::max(kDeadRateHz, 2.0 * f);
+        const double fHigh = std::max(kDeadHighHz, 2.0 * fMid);
+        auto deadGain = [&](double hz) {
+            const double lossDb = kDeadRate * std::pow(hz / kDeadRateHz, kDeadRatePower) * 1000.0 / f;
+            return std::pow(10.0, -lossDb / 20.0);
+        };
+        const double w[3] { w0, 2.0 * kPi * fMid / fs, 2.0 * kPi * fHigh / fs };
+        const double g[3] { deadGain(f), deadGain(fMid), deadGain(fHigh) };
+        c = LossFilter::design(w, g);
     } else if (fixedCurve || fw1 <= 2.0 * f) {
         c = LossFilter::design2(w0, perPeriod(t60Low), w1, perPeriod(t60High));
     } else {
