@@ -127,6 +127,8 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     settingsButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff2f7fa8));
     settingsButton_.onClick = [this] { showPage(settingsButton_.getToggleState()); };
     addAndMakeVisible(settingsButton_);
+    resetButton_.onClick = [this] { processor_.restartEngine(); };
+    addAndMakeVisible(resetButton_);
 
     // キーマップの表。最後に足した部品が一番手前になるので、開くとつまみの上に重なる
     keyMapButton_.setClickingTogglesState(true);
@@ -217,6 +219,7 @@ void PhisGuitarEditor::resized()
     auto title = area.removeFromTop(32);
     keyMapButton_.setBounds(title.removeFromRight(110).reduced(4, 4)); // タイトルの右端
     settingsButton_.setBounds(title.removeFromRight(110).reduced(4, 4));
+    resetButton_.setBounds(title.removeFromRight(80).reduced(4, 4));
     model_.setBounds(title.removeFromLeft(160).reduced(6, 4));         // 左端: ギターの種類
     keyboard_.setBounds(area.removeFromBottom(80)); // 鍵盤
     keyboard_.setKeyWidth(static_cast<float>(getWidth()) / 38.0f); // 白鍵 38 個（C0〜E5）で幅いっぱい

@@ -47,6 +47,7 @@ private:
     GuitarView guitarView_;     // 基本画面
     juce::Component settings_;  // 詳細設定の画面。下のつまみ類はこの上に置く（表示の切り替えが 1 回で済む）
     juce::TextButton settingsButton_ { "Settings" };
+    juce::TextButton resetButton_ { "Reset" }; // 音源を新品に取り替える
 
     std::array<Knob, 18> knobs_;
     std::array<Knob, 12> levelKnobs_; // 3 段目: ピックアップごと・弦ごとの出力 + ブラッシングの時間差 + 弦ノイズ + ハム

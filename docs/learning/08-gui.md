@@ -42,3 +42,11 @@
 | `v >> 2 & 63u` | ビット演算。2 ビット右へずらし、下の 6 ビットだけ取り出す | `FretDisplay::unpack` |
 | `struct Look final : juce::LookAndFeel_V4` | 標準の部品の「描き方」だけを差し替える継承 | `GuitarView` |
 | `juce::Graphics::ScopedSaveState` | 作った時の描画の設定を、スコープを抜けるときに自動で戻す（RAII） | `Body::paint` |
+
+## Reset ボタン
+
+- 変数を 1 つずつ初期値に戻す方法だと、戻し忘れがあれば直らない（ブラッシングが鳴らなくなった不具合が、まさにそれだった）。
+  新しい `phis::Guitar` を作り、`std::swap` で**丸ごと取り替える**（`PhisGuitarProcessor::restartEngine`）。
+- 取り替える瞬間だけ `suspendProcessing(true)` で音の処理を止める。音を作るスレッドが使っている最中に中身が消えると落ちるため。
+  時間のかかる「作る」と「片付ける」は、止めている間の外で済ませる。
+- テストは「散らかした後に Reset した音」と「作ったばかりの音」が 1 サンプルも違わないことを確かめる（`testReset`）。

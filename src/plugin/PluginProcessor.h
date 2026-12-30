@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <vector>
 
 // juce::AudioProcessor を「継承」して、決められた関数を override（上書き）する。
@@ -68,12 +69,16 @@ public:
     std::atomic<unsigned> currentStrings { 0 }; // キースイッチで指定した弦（ビット 0 = 6 弦 … ビット 5 = 1 弦、0 = 自動）
     std::array<std::atomic<std::uint32_t>, phis::Guitar::kNumStrings> fretDisplay {}; // 弦ごとの押さえ方（phis::FretDisplay をまとめた値）
 
+    // 音が出なくなったときなどに、音源を新品に取り替える。つまみの設定はそのまま。GUI のスレッドから呼ぶ
+    void restartEngine();
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void handleMidi(const juce::MidiMessage& m);
     void renderRange(juce::AudioBuffer<float>& buffer, int start, int end);
 
-    phis::Guitar guitar_;
+    std::unique_ptr<phis::Guitar> guitar_ = std::make_unique<phis::Guitar>(); // restartEngine で丸ごと取り替えられるように、ポインタで持つ
+    void clearPlayingState(double sampleRate); // 音源の外側にある、演奏の途中の状態を消す
 
     // 届いた MIDI は、鳴らす時刻（Take 2 以上では少し遅らせる）をつけてここに並べ、その時刻に handleMidi へ渡す。
     // 音を作るスレッドでメモリを確保しないよう、大きさは固定。先頭と個数だけを動かして、輪のように使い回す（リングバッファ）

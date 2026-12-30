@@ -115,7 +115,7 @@ void testModel(int model, const juce::String& imagePath)
         return;
     views[0]->refresh();
     const auto suffix = [&](const char* s) { return imagePath.isEmpty() ? imagePath : imagePath + s; };
-    check(checkChildren(*editor) == 14, "12 keyswitches + Settings + Key Map");
+    check(checkChildren(*editor) == 15, "12 keyswitches + Settings + Key Map + Reset");
     checkChildren(*views[0]);
     int controls = 0;
     for (auto* s : childrenOf<juce::Slider>(*views[0]))
@@ -144,17 +144,21 @@ void testModel(int model, const juce::String& imagePath)
         group.addEvent(juce::MidiMessage::noteOn(1, key, 0.8f), 0);
     juce::AudioBuffer<float> more(2, 512);
     processor.processBlock(more, group);
-    juce::Thread::sleep(200); // 画面の更新（1 秒に 30 回）の時刻が来るのを待って、その場で実行する
-    juce::Timer::callPendingTimersSynchronously();
+    // 画面の更新（1 秒に 30 回）が来るまで待つ。かかる時間は環境で変わるので、最大 3 秒くり返し見る
     int lit = 0;
-    for (auto* b : childrenOf<juce::TextButton>(*editor)) {
-        if (b->getToggleState() && b->getButtonText() != "Settings")
-            ++lit;
+    for (int tries = 0; tries < 60 && lit != 4; ++tries) {
+        juce::Thread::sleep(50);
+        juce::Timer::callPendingTimersSynchronously();
+        lit = 0;
+        for (auto* b : childrenOf<juce::TextButton>(*editor))
+            if (b->getToggleState() && b->getButtonText() != "Settings")
+                ++lit;
+    }
+    for (auto* b : childrenOf<juce::TextButton>(*editor))
         if (b->getButtonText() == "Key Map") {
             b->setToggleState(true, juce::dontSendNotification);
             b->onClick();
         }
-    }
     check(processor.currentStrings.load() == 0b001101u && lit == 4, "the articulation and three strings are lit");
     writeImage(*editor, suffix("_keymap.png"));
 
@@ -265,6 +269,64 @@ void testTake()
     std::printf("    started in the middle: correlation %.3f\n", same);
     check(same > 0.9, "the timing does not depend on where playback starts");
 }
+
+// Reset ボタン: どんな状態からでも、作ったばかりの音源とまったく同じ音に戻る。つまみの設定は残る
+void testReset()
+{
+    std::printf("Reset button\n");
+    constexpr int block = 480;
+    const auto set = [](PhisGuitarProcessor& p, const char* id, float value) {
+        auto* parameter = p.apvts.getParameter(id);
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    };
+    const auto start = [&](PhisGuitarProcessor& p) {
+        set(p, "take", 2.0f);
+        set(p, "brightness", 0.8f);
+        p.setRateAndBufferSizeDetails(48000.0, block);
+        p.prepareToPlay(48000.0, block);
+    };
+    const auto play = [&](PhisGuitarProcessor& p, std::vector<int> notes, int blocks) {
+        juce::AudioBuffer<float> audio(2, block);
+        std::vector<float> out;
+        for (int b = 0; b < blocks; ++b) {
+            juce::MidiBuffer midi;
+            if (b == 0)
+                for (const int n : notes)
+                    midi.addEvent(juce::MidiMessage::noteOn(1, n, 0.8f), 0);
+            p.processBlock(audio, midi);
+            out.insert(out.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
+        }
+        return out;
+    };
+    const auto peak = [](const std::vector<float>& x) {
+        float m = 0.0f;
+        for (const float v : x)
+            m = std::max(m, std::abs(v));
+        return m;
+    };
+    PhisGuitarProcessor used, fresh;
+    start(used);
+    start(fresh);
+    // 散らかす: ブラッシング、6 弦を指定、和音を押したまま、ペダルとパームミュートとベンドも効かせたまま
+    play(used, { 25, 29 }, 1);
+    play(used, { 45, 52, 57 }, 60);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 2, 127), 0);
+    midi.addEvent(juce::MidiMessage::pitchWheel(1, 12000), 0);
+    used.processBlock(audio, midi);
+    check(peak(play(used, { 76 }, 30)) < 0.01f, "(6th string selected: a high note is silent)");
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(used.createEditor());
+    for (auto* b : childrenOf<juce::TextButton>(*editor))
+        if (b->getButtonText() == "Reset")
+            b->onClick();
+    check(!used.isSuspended(), "running again");
+    const auto after = play(used, { 45, 52, 57, 76 }, 100);
+    check(peak(after) > 0.05f, "sounds after reset");
+    check(after == play(fresh, { 45, 52, 57, 76 }, 100), "exactly like a new instance with the same knobs");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -272,6 +334,7 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI init;
     const auto path = argc > 1 ? juce::String::fromUTF8(argv[1]).upToLastOccurrenceOf(".png", false, true) : juce::String();
     testTake();
+    testReset();
     testModel(0, path);
     testModel(1, path.isEmpty() ? path : path + "_tele");
     std::printf(failures == 0 ? "PASS\n" : "FAIL (%d failures)\n", failures);

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace ids {
 // パラメータ ID は保存データのキーになるので、一度決めたら変えない。
@@ -226,17 +227,46 @@ bool PhisGuitarProcessor::isBusesLayoutSupported(const BusesLayout& layouts) con
 
 void PhisGuitarProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock)
 {
-    guitar_.prepare(sampleRate);
-    takeTiming_.prepare(sampleRate);
-    pendingFirst_ = pendingCount_ = 0;
-    clock_ = liveEvents_ = 0;
+    guitar_->prepare(sampleRate);
+    clearPlayingState(sampleRate);
     // 作業領域はここで確保。processBlock では確保しない。
     mono_.assign(static_cast<std::size_t>(std::max(maximumExpectedSamplesPerBlock, 32)), 0.0f);
 
+}
+
+void PhisGuitarProcessor::clearPlayingState(double sampleRate)
+{
+    takeTiming_.prepare(sampleRate);
+    pendingFirst_ = pendingCount_ = 0;
+    clock_ = liveEvents_ = 0;
     outputGain_.reset(sampleRate, 0.05);
     outputGain_.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(outputParam_->load()));
     keyboardState.reset();
 }
+
+void PhisGuitarProcessor::restartEngine()
+{
+    const double sampleRate = getSampleRate();
+    if (sampleRate <= 0.0)
+        return; // まだ一度も準備されていない
+    // 変数を 1 つずつ初期値に戻すと、戻し忘れがあったときに直らない。新しい音源を作って、丸ごと取り替える。
+    // 作るのには時間がかかるので、今の音源を鳴らしたまま先に用意しておく
+    auto fresh = std::make_unique<phis::Guitar>();
+    fresh->prepare(sampleRate);
+
+    // 音を作るスレッドが使っている最中に取り替えると壊れる。
+    // suspendProcessing(true) から戻ったときには、処理中のブロックは終わっていて、次のブロックは始まらない
+    const bool wasSuspended = isSuspended();
+    suspendProcessing(true);
+    std::swap(guitar_, fresh);
+    keyboardState.allNotesOff(0); // 画面の鍵盤の、押したままの表示も戻す
+    clearPlayingState(sampleRate);
+    currentArticulation.store(0);
+    currentStrings.store(0);
+    for (auto& d : fretDisplay)
+        d.store(0);
+    suspendProcessing(wasSuspended);
+} // 古い音源は、ここで fresh と一緒に片付けられる（音を作るスレッドの外なので、時間がかかってもよい）
 
 void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
 {
@@ -249,21 +279,21 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
     //   C0〜B0 のノート → キースイッチ（奏法と弦の切り替え。phis::Guitar::noteOn の中で判断する）
     const int ch = m.getChannel();
     if (m.isNoteOn())
-        guitar_.noteOn(m.getNoteNumber(), m.getFloatVelocity(), ch);
+        guitar_->noteOn(m.getNoteNumber(), m.getFloatVelocity(), ch);
     else if (m.isNoteOff())
-        guitar_.noteOff(m.getNoteNumber(), ch);
+        guitar_->noteOff(m.getNoteNumber(), ch);
     else if (m.isPitchWheel())
-        guitar_.pitchBend(ch, static_cast<float>(m.getPitchWheelValue() - 8192) / 8192.0f);
+        guitar_->pitchBend(ch, static_cast<float>(m.getPitchWheelValue() - 8192) / 8192.0f);
     else if (m.isControllerOfType(1))
-        guitar_.modWheel(static_cast<float>(m.getControllerValue()) / 127.0f);
+        guitar_->modWheel(static_cast<float>(m.getControllerValue()) / 127.0f);
     else if (m.isControllerOfType(2))
-        guitar_.palmMuteControl(static_cast<float>(m.getControllerValue()) / 127.0f);
+        guitar_->palmMuteControl(static_cast<float>(m.getControllerValue()) / 127.0f);
     else if (m.isSustainPedalOn())
-        guitar_.sustainPedal(true);
+        guitar_->sustainPedal(true);
     else if (m.isSustainPedalOff())
-        guitar_.sustainPedal(false);
+        guitar_->sustainPedal(false);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
-        guitar_.allNotesOff();
+        guitar_->allNotesOff();
 }
 
 std::int64_t PhisGuitarProcessor::songPosition(int samplePosition)
@@ -305,7 +335,7 @@ void PhisGuitarProcessor::renderRange(juce::AudioBuffer<float>& buffer, int star
     const int chunkMax = static_cast<int>(mono_.size());
     while (start < end) {
         const int n = std::min(end - start, chunkMax);
-        guitar_.render(mono_.data(), n);
+        guitar_->render(mono_.data(), n);
 
         for (int i = 0; i < n; ++i)
             mono_[static_cast<std::size_t>(i)] *= phis::Guitar::kOutputTrim * outputGain_.getNextValue();
@@ -362,7 +392,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
     for (std::size_t s = 0; s < 6; ++s)
         params.stringLevelDb[s] = stringLevelParam_[s]->load();
-    guitar_.setParams(params);
+    guitar_->setParams(params);
     outputGain_.setTargetValue(juce::Decibels::decibelsToGain(outputParam_->load()));
 
     buffer.clear();
@@ -399,10 +429,10 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     }
     renderRange(buffer, pos, numSamples);
     clock_ += numSamples;
-    currentArticulation.store(static_cast<int>(guitar_.articulation()));
-    currentStrings.store(guitar_.selectedStrings());
+    currentArticulation.store(static_cast<int>(guitar_->articulation()));
+    currentStrings.store(guitar_->selectedStrings());
     for (int s = 0; s < phis::Guitar::kNumStrings; ++s)
-        fretDisplay[static_cast<std::size_t>(s)].store(guitar_.fretDisplay(s).pack());
+        fretDisplay[static_cast<std::size_t>(s)].store(guitar_->fretDisplay(s).pack());
 }
 
 juce::AudioProcessorEditor* PhisGuitarProcessor::createEditor()
