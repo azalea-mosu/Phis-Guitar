@@ -382,7 +382,13 @@ void Guitar::prepare(double sampleRate)
     handLow_ = handChordStart_ = 5;
     woundString_ = -1;
     armWheel_ = armPosition_ = armVelocity_ = 0.0f;
-    clock_ = 0;
+    // 時計 clock_ は 0 に戻さない。Cubase は書き出しや設定の変更などで、同じ音源を何度も prepare し直すことがある。
+    // 以前は時計だけを 0 に戻し、strumFree_（ピックが空く時刻）を戻し忘れていたので、
+    // 「ピックが空くのは、これまで使った時間ぶん先」となり、長く使った後ほどブラッシングが長く鳴らなくなった。
+    // 時計が戻らなければ、覚えてある時刻はどれも必ず「過去」のままで、同じ種類の間違いが起きない。
+    strumFree_ = 0;
+    numWaiting_ = 0;
+    numEvents_ = 0;
     lastNoteOnClock_ = 0;
     controlCounter_ = 0;
     setParams(params_);

@@ -417,6 +417,34 @@ void testChordStrings()
     check(moved, "chord change at the same time keeps the shape");
 }
 
+// ホストが途中で prepare し直しても（書き出し、設定の変更など）、どの奏法も最初と同じように鳴る
+void testPrepareAgain()
+{
+    std::printf("prepare again after playing\n");
+    phis::GuitarParams p;
+    for (int art = 0; art < phis::Guitar::kNumArticulations; ++art) {
+        auto g = makeGuitar(p);
+        const auto play = [&] {
+            std::vector<float> x;
+            g.noteOn(phis::Guitar::kKeyswitchFirst + art, 0.8f);
+            for (const int n : { 52, 57, 62 })
+                g.noteOn(n, 0.8f);
+            run(g, 0.3, &x);
+            for (const int n : { 52, 57, 62 })
+                g.noteOff(n);
+            run(g, 0.3);
+            return rmsDb(x, 0.0, 0.3);
+        };
+        const double before = play();
+        run(g, 1.0);
+        g.noteOn(52, 0.8f); // 弾くのを待っている音が残ったまま、準備し直す
+        g.prepare(kFs);
+        const double after = play();
+        std::printf("    articulation %d: %.1f dB -> %.1f dB\n", art, before, after);
+        check(std::abs(after - before) < 0.5, "sounds the same after prepare");
+    }
+}
+
 // 弦の組: 同時に押したキースイッチの弦に、和音を低い音から順に割り当てる
 void testStringGroup()
 {
@@ -1122,6 +1150,7 @@ int main()
     testDeadStrum();
     testChordStrings();
     testStringGroup();
+    testPrepareAgain();
     testSlide();
     testHarmonics();
     testStringKeyswitch();

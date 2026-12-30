@@ -350,7 +350,7 @@ private:
     float renderSqueak();
     float levelSmooth_ = 0.02f;
     int handFret_ = 5;                 // 左手のいる位置（最後に押さえたフレット）
-    std::uint64_t clock_ = 0;          // 経過サンプル数
+    std::uint64_t clock_ = 0;          // 経過サンプル数（作られてからずっと増え続ける。prepare でも戻さない）
     std::uint64_t lastNoteOnClock_ = 0;
     int numWaiting_ = 0;               // 弾くのを待っている弦の数（0 なら render は何もしなくてよい）
     std::uint64_t strumFree_ = 0;      // ピックが次の弦に届く時刻
