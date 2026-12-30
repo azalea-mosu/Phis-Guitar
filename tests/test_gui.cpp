@@ -6,6 +6,8 @@
 // ============================================================================
 #include "plugin/PluginEditor.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -132,7 +134,7 @@ void testModel(int model, const juce::String& imagePath)
     for (auto* child : editor->getChildren())
         if (child->isVisible() && childrenOf<juce::Slider>(*child).size() > 5) {
             checkChildren(*child);
-            check(childrenOf<juce::Slider>(*child).size() == 29, "29 knobs on the settings page");
+            check(childrenOf<juce::Slider>(*child).size() == 30, "30 knobs on the settings page");
         }
     writeImage(*editor, suffix("_settings.png"));
 
@@ -163,12 +165,113 @@ void testModel(int model, const juce::String& imagePath)
     processor.processBlock(audio, midi);
     check(fretOf(0) == -1 && fretOf(1) == -1 && fretOf(2) == -1 && fretOf(3) == -1, "released strings are cleared");
 }
+
+// ホスト（Cubase）の再生位置のふり。120BPM
+struct FakePlayHead final : juce::AudioPlayHead {
+    double seconds = 0.0;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p;
+        p.setIsPlaying(true);
+        p.setBpm(120.0);
+        p.setPpqPosition(seconds * 2.0);
+        return p;
+    }
+};
+
+struct TakeResult {
+    std::vector<float> audio;
+    std::vector<int> frets; // 弦ごとのフレットを、和音の途中で読んだもの
+};
+
+// 1 秒に 2 つの和音を 8 つ（4 秒）弾く。start 秒から再生する
+TakeResult playTake(int take, double start)
+{
+    PhisGuitarProcessor processor;
+    auto* parameter = processor.apvts.getParameter("take");
+    parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(take)));
+    FakePlayHead head;
+    processor.setPlayHead(&head);
+    constexpr int block = 480; // 10ms
+    processor.setRateAndBufferSizeDetails(48000.0, block);
+    processor.prepareToPlay(48000.0, block);
+    juce::AudioBuffer<float> audio(2, block);
+    TakeResult result;
+    for (int b = static_cast<int>(std::lround(start * 100.0)); b < 400; ++b) {
+        juce::MidiBuffer midi;
+        const int chord = b / 50;
+        const int up = 2 * (chord % 3);
+        const auto add = [&](int note, bool on) {
+            midi.addEvent(on ? juce::MidiMessage::noteOn(1, note, 0.8f) : juce::MidiMessage::noteOff(1, note), 0);
+        };
+        if (b % 50 == 0) {
+            for (const int key : { 29, 31, 32 }) // 6・4・3 弦の組
+                add(key, true);
+            for (const int note : { 45, 55, 61 })
+                add(note + up, true);
+        }
+        if (b % 50 == 45)
+            for (const int note : { 45, 55, 61 })
+                add(note + up, false);
+        head.seconds = b / 100.0;
+        processor.processBlock(audio, midi);
+        result.audio.insert(result.audio.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
+        if (b % 50 == 20)
+            for (const auto& packed : processor.fretDisplay) {
+                const auto d = phis::FretDisplay::unpack(packed.load());
+                result.frets.push_back(d.held ? d.fret : -1);
+            }
+    }
+    return result;
+}
+
+double correlation(const std::vector<float>& a, const std::vector<float>& b, std::size_t offsetA = 0)
+{
+    double ab = 0.0, aa = 0.0, bb = 0.0;
+    for (std::size_t i = 0; i < b.size() && i + offsetA < a.size(); ++i) {
+        const double x = a[i + offsetA], y = b[i];
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    return ab / std::sqrt(aa * bb);
+}
+
+void testTake()
+{
+    std::printf("Take (doubling)\n");
+    const auto first = playTake(1, 0.0);
+    check(first.audio == playTake(1, 0.0).audio, "the same take is exactly the same");
+    const std::vector<int> shape { 5, -1, 5, 6, -1, -1 };
+    check(std::equal(shape.begin(), shape.end(), first.frets.begin()), "the chord shape is as specified");
+    const auto loudness = [](const std::vector<float>& x) {
+        double sum = 0.0;
+        for (const float v : x)
+            sum += static_cast<double>(v) * v;
+        return 10.0 * std::log10(sum / static_cast<double>(x.size()));
+    };
+    std::vector<TakeResult> takes { first };
+    for (const int take : { 2, 3 }) {
+        takes.push_back(playTake(take, 0.0));
+        const auto& t = takes.back();
+        std::printf("    take %d: correlation %.2f, level %+.2f dB\n", take, correlation(first.audio, t.audio), loudness(t.audio) - loudness(first.audio));
+        check(std::abs(correlation(first.audio, t.audio)) < 0.4, "another take is a different performance");
+        check(t.frets == first.frets, "with the same strings and frets");
+        check(std::abs(loudness(t.audio) - loudness(first.audio)) < 0.3, "and the same loudness");
+    }
+    check(std::abs(correlation(takes[1].audio, takes[2].audio)) < 0.4, "take 2 and take 3 differ");
+    // 途中（2 秒）から再生しても、同じ所は同じようにずれる
+    const double same = correlation(takes[1].audio, playTake(2, 2.0).audio, 2 * 48000);
+    std::printf("    started in the middle: correlation %.3f\n", same);
+    check(same > 0.9, "the timing does not depend on where playback starts");
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const auto path = argc > 1 ? juce::String::fromUTF8(argv[1]).upToLastOccurrenceOf(".png", false, true) : juce::String();
+    testTake();
     testModel(0, path);
     testModel(1, path.isEmpty() ? path : path + "_tele");
     std::printf(failures == 0 ? "PASS\n" : "FAIL (%d failures)\n", failures);

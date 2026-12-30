@@ -9,7 +9,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
     // { パラメータ ID, 表示名 } の組を並べておき、ループでつまみを作る。
     // 先頭 8 個が 1 段目（弦と出力）、残り 9 個が 2 段目（演奏）。ボリュームとトーンは基本画面にある
     struct Def { const char* id; const char* name; };
-    const std::array<Def, 17> defs { {
+    const std::array<Def, 18> defs { {
         { "sustain", "Sustain" },
         { "damping", "Damping" },
         { "stiffness", "Stiffness" },
@@ -27,6 +27,7 @@ PhisGuitarEditor::PhisGuitarEditor(PhisGuitarProcessor& p)
         { "armRange", "Arm Range" },
         { "fretBuzz", "Fret Buzz" },
         { "sympathetic", "Sympathetic" },
+        { "take", "Take" },
     } };
 
     addAndMakeVisible(guitarView_);
@@ -261,7 +262,7 @@ void PhisGuitarEditor::resized()
     for (std::size_t i = 0; i < kKnobsInFirstRow; ++i)
         placeKnob(knobs_[i], top.removeFromLeft(topWidth));
 
-    // 2 段目: 演奏。9 つのつまみ + 右端にトグルとドロップダウン 2 つを縦に並べる
+    // 2 段目: 演奏。10 個のつまみ + 右端にトグルとドロップダウン 2 つを縦に並べる
     auto middle = page.removeFromTop(rowHeight);
     constexpr int optionWidth = 136;
     const int middleWidth = (middle.getWidth() - optionWidth) / static_cast<int>(knobs_.size() - kKnobsInFirstRow);

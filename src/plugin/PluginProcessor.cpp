@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace ids {
 // パラメータ ID は保存データのキーになるので、一度決めたら変えない。
@@ -34,6 +35,7 @@ constexpr const char* sympathetic = "sympathetic";
 constexpr const char* hum = "hum";
 constexpr const char* fingerNoise = "fingerNoise";
 constexpr const char* deadStrum = "deadStrum";
+constexpr const char* take = "take";
 constexpr const char* humFreq = "humFreq";
 constexpr const char* pickupLevel[3] = { "bridgeLevel", "middleLevel", "neckLevel" };
 constexpr const char* stringLevel[6] = { "str6Level", "str5Level", "str4Level", "str3Level", "str2Level", "str1Level" };
@@ -73,6 +75,7 @@ PhisGuitarProcessor::PhisGuitarProcessor()
     humParam_ = apvts.getRawParameterValue(ids::hum);
     fingerNoiseParam_ = apvts.getRawParameterValue(ids::fingerNoise);
     deadStrumParam_ = apvts.getRawParameterValue(ids::deadStrum);
+    takeParam_ = apvts.getRawParameterValue(ids::take);
     humFreqParam_ = apvts.getRawParameterValue(ids::humFreq);
     for (int k = 0; k < 3; ++k)
         pickupLevelParam_[k] = apvts.getRawParameterValue(ids::pickupLevel[k]);
@@ -184,6 +187,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhisGuitarProcessor::createP
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID { ids::deadStrum, 1 }, "Dead Strum",
         NormalisableRange<float>(0.0f, 15.0f, 0.1f), phis::GuitarParams {}.strumMs, AudioParameterFloatAttributes().withLabel("ms")));
+    layout.add(std::make_unique<AudioParameterInt>(ParameterID { ids::take, 1 }, "Take", 1, 8, 1)); // ダブリング用
     layout.add(std::make_unique<AudioParameterChoice>(
         ParameterID { ids::humFreq, 1 }, "Hum Freq", StringArray { "50 Hz", "60 Hz" }, 0));
 
@@ -223,6 +227,9 @@ bool PhisGuitarProcessor::isBusesLayoutSupported(const BusesLayout& layouts) con
 void PhisGuitarProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock)
 {
     guitar_.prepare(sampleRate);
+    takeTiming_.prepare(sampleRate);
+    pendingFirst_ = pendingCount_ = 0;
+    clock_ = liveEvents_ = 0;
     // 作業領域はここで確保。processBlock では確保しない。
     mono_.assign(static_cast<std::size_t>(std::max(maximumExpectedSamplesPerBlock, 32)), 0.0f);
 
@@ -257,6 +264,38 @@ void PhisGuitarProcessor::handleMidi(const juce::MidiMessage& m)
         guitar_.sustainPedal(false);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
         guitar_.allNotesOff();
+}
+
+std::int64_t PhisGuitarProcessor::songPosition(int samplePosition)
+{
+    // 四分音符の 1/96（120BPM で約 5ms）刻みの番号にする。再生を始める位置によって 1 サンプルほど前後しても、同じ番号になる
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition(); position && position->getIsPlaying())
+            if (const auto ppq = position->getPpqPosition(), bpm = position->getBpm(); ppq && bpm)
+                return std::llround((*ppq + samplePosition * *bpm / (60.0 * getSampleRate())) * 96.0);
+    return ++liveEvents_;
+}
+
+void PhisGuitarProcessor::enqueueMidi(const juce::MidiMessage& m, int samplePosition, int take)
+{
+    using Kind = phis::TakeTiming::Kind;
+    if (m.getRawDataSize() > 3)
+        return; // システムエクスクルーシブなど、長いメッセージは使わない
+    const auto kind = m.isNoteOn() ? Kind::noteOn : m.isNoteOff() ? Kind::noteOff : Kind::control;
+    if (pendingCount_ == kMaxPending)
+        playFirstPending(); // あふれそうなときは、早めに処理して捨てない
+    auto& slot = pending_[(pendingFirst_ + pendingCount_) % kMaxPending];
+    slot.time = takeTiming_.schedule(clock_ + samplePosition, kind, take > 1 && kind != Kind::control ? songPosition(samplePosition) : 0, take);
+    slot.message = m;
+    ++pendingCount_;
+}
+
+void PhisGuitarProcessor::playFirstPending()
+{
+    const auto& first = pending_[pendingFirst_];
+    pendingFirst_ = (pendingFirst_ + 1) % kMaxPending;
+    --pendingCount_;
+    handleMidi(first.message);
 }
 
 void PhisGuitarProcessor::renderRange(juce::AudioBuffer<float>& buffer, int start, int end)
@@ -317,6 +356,7 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     params.humLevel = humParam_->load();
     params.fingerNoise = fingerNoiseParam_->load();
     params.strumMs = deadStrumParam_->load();
+    params.take = juce::roundToInt(takeParam_->load());
     params.humFreqHz = humFreqParam_->load() > 0.5f ? 60 : 50;
     for (std::size_t k = 0; k < 3; ++k)
         params.pickupLevelDb[k] = pickupLevelParam_[k]->load();
@@ -334,11 +374,8 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     const auto isSwitch = [](const juce::MidiMessage& m) { // 奏法を変えるもの: キースイッチとパームミュート
         return m.isControllerOfType(2) || (m.isNoteOn() && m.getNoteNumber() >= phis::Guitar::kKeyswitchFirst && m.getNoteNumber() <= phis::Guitar::kKeyswitchLast);
     };
-    int pos = 0;
     for (const auto metadata : midi) {
         const int eventPos = std::clamp(metadata.samplePosition, 0, numSamples);
-        renderRange(buffer, pos, eventPos);
-        pos = eventPos;
         // キースイッチ（とパームミュートの CC2）を音と同じ位置に置くと、ホストがどちらを先に渡すかは決まっていない。
         // 音が先に来ると指定がまったく効かなかったので、すぐ後（5ms 以内）に届くキースイッチは先に反映する。
         // （あとで同じキースイッチをもう一度処理しても、結果は変わらない）
@@ -348,11 +385,20 @@ void PhisGuitarProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                 if (next.samplePosition > metadata.samplePosition + keyswitchWindow)
                     break;
                 if (isSwitch(next.getMessage()))
-                    handleMidi(next.getMessage());
+                    enqueueMidi(next.getMessage(), eventPos, params.take);
             }
-        handleMidi(metadata.getMessage());
+        enqueueMidi(metadata.getMessage(), eventPos, params.take);
+    }
+    // 並べた MIDI のうち、このブロックの中で鳴らすものを、時刻どおりに処理する（残りは次のブロックで）
+    int pos = 0;
+    while (pendingCount_ > 0 && pending_[pendingFirst_].time < clock_ + numSamples) {
+        const int eventPos = std::clamp(static_cast<int>(pending_[pendingFirst_].time - clock_), pos, numSamples);
+        renderRange(buffer, pos, eventPos);
+        pos = eventPos;
+        playFirstPending();
     }
     renderRange(buffer, pos, numSamples);
+    clock_ += numSamples;
     currentArticulation.store(static_cast<int>(guitar_.articulation()));
     currentStrings.store(guitar_.selectedStrings());
     for (int s = 0; s < phis::Guitar::kNumStrings; ++s)

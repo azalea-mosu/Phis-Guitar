@@ -10,6 +10,7 @@
 // ============================================================================
 
 #include "dsp/Guitar.h"
+#include "dsp/TakeTiming.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -73,6 +74,22 @@ private:
     void renderRange(juce::AudioBuffer<float>& buffer, int start, int end);
 
     phis::Guitar guitar_;
+
+    // 届いた MIDI は、鳴らす時刻（Take 2 以上では少し遅らせる）をつけてここに並べ、その時刻に handleMidi へ渡す。
+    // 音を作るスレッドでメモリを確保しないよう、大きさは固定。先頭と個数だけを動かして、輪のように使い回す（リングバッファ）
+    struct PendingMidi {
+        std::int64_t time = 0;
+        juce::MidiMessage message;
+    };
+    static constexpr std::size_t kMaxPending = 1024;
+    std::array<PendingMidi, kMaxPending> pending_;
+    std::size_t pendingFirst_ = 0, pendingCount_ = 0;
+    phis::TakeTiming takeTiming_;
+    std::int64_t clock_ = 0;       // 鳴らし始めてからのサンプル数
+    std::int64_t liveEvents_ = 0;  // ホストが止まっているとき（手弾き）に、位置の代わりに使う通し番号
+    void enqueueMidi(const juce::MidiMessage& m, int samplePosition, int take);
+    void playFirstPending();
+    std::int64_t songPosition(int samplePosition); // 曲の中の位置を表す整数
     std::vector<float> mono_; // phis::Guitar の出力を一旦受ける作業領域
 
     // パラメータの現在値へのポインタ。std::atomic は複数スレッドから
@@ -106,6 +123,7 @@ private:
     std::atomic<float>* humParam_ = nullptr;
     std::atomic<float>* fingerNoiseParam_ = nullptr;
     std::atomic<float>* deadStrumParam_ = nullptr;
+    std::atomic<float>* takeParam_ = nullptr;
     std::atomic<float>* humFreqParam_ = nullptr;
     std::atomic<float>* pickupLevelParam_[3] {};  // ブリッジ, ミドル, ネック
     std::atomic<float>* stringLevelParam_[6] {};  // 6 弦 → 1 弦

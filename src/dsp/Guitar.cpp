@@ -589,7 +589,9 @@ void Guitar::setFretGeometry(int stringIndex, int fret)
 std::uint32_t Guitar::nextSeed(int stringIndex)
 {
     // ノイズの種を毎回変える → 同じ音でも弾くたびに微妙に違う（人間らしさ）
-    return 0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(stringIndex);
+    // 掛け算の結果に、テイクごとの数を混ぜる（^ = 排他的論理和）。テイク 1 では 0 なので変わらない
+    const auto take = static_cast<std::uint32_t>(std::max(params_.take, 1) - 1) * 0x6C8E9CF5u;
+    return (0x9E3779B9u * ++pluckCounter_ + static_cast<std::uint32_t>(stringIndex)) ^ take;
 }
 
 int Guitar::chooseString(int midiNote, int nearFret) const

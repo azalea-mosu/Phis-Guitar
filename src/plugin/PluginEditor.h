@@ -48,7 +48,7 @@ private:
     juce::Component settings_;  // 詳細設定の画面。下のつまみ類はこの上に置く（表示の切り替えが 1 回で済む）
     juce::TextButton settingsButton_ { "Settings" };
 
-    std::array<Knob, 17> knobs_;
+    std::array<Knob, 18> knobs_;
     std::array<Knob, 12> levelKnobs_; // 3 段目: ピックアップごと・弦ごとの出力 + ブラッシングの時間差 + 弦ノイズ + ハム
 
     // ハムの周波数（50 / 60Hz）
