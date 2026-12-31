@@ -417,6 +417,50 @@ void testChordStrings()
     check(moved, "chord change at the same time keeps the shape");
 }
 
+// 強く弾いた瞬間だけ大きく振れて、余韻は変わらない（録音 C で合わせた形）
+void testHardAttack()
+{
+    std::printf("hard attack\n");
+    phis::GuitarParams p;
+    p.controls.selector = 1; // 録音と同じブリッジ
+    // 700Hz 以下の音量 [dB]: 弾いた直後 12ms − 余韻（0.15〜0.4 秒）
+    const auto attack = [&](int note, int string, float velocity) {
+        auto g = makeGuitar(p);
+        g.noteOn(phis::Guitar::kKeyswitchString6 + string, 1.0f);
+        g.noteOn(note, velocity);
+        std::vector<float> x;
+        run(g, 0.4, &x);
+        double low = 0.0, early = 0.0, late = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            low += 0.088 * (static_cast<double>(x[i]) - low); // 700Hz の 1 次ローパス
+            const double t = static_cast<double>(i) / kFs;
+            if (t < 0.012)
+                early += low * low / 0.012;
+            else if (t > 0.15)
+                late += low * low / 0.25;
+        }
+        return 10.0 * std::log10(early / late);
+    };
+    double difference = 0.0;
+    const int notes[6] = { 45, 50, 55, 60, 64, 69 }; // 5F
+    for (int s = 0; s < 6; ++s)
+        difference += (attack(notes[s], s, 1.0f) - attack(notes[s], s, 0.8f)) / 6.0;
+    std::printf("    low band, attack - sustain: hard is %+.1f dB vs medium\n", difference);
+    check(difference > 2.0 && difference < 8.0, "a hard pluck starts with an extra swing");
+
+    // 押さえた弦の弾いた直後の音程の上がり: 中では小さく、弦どうしでもそろっている（和音がにごらない）
+    double highest = 0.0;
+    for (int s = 0; s < 6; ++s) {
+        auto g = makeGuitar(p);
+        g.noteOn(phis::Guitar::kKeyswitchString6 + s, 1.0f);
+        g.noteOn(notes[s], 0.8f);
+        run(g, 0.05);
+        highest = std::max(highest, cents(g.stringPitchRatio(s)));
+    }
+    std::printf("    fretted, medium: at most %+.1f cent @50ms\n", highest);
+    check(highest < 8.0, "fretted strings stay in tune at medium strength");
+}
+
 // ホストが途中で prepare し直しても（書き出し、設定の変更など）、どの奏法も最初と同じように鳴る
 void testPrepareAgain()
 {
@@ -1151,6 +1195,7 @@ int main()
     testChordStrings();
     testStringGroup();
     testPrepareAgain();
+    testHardAttack();
     testSlide();
     testHarmonics();
     testStringKeyswitch();

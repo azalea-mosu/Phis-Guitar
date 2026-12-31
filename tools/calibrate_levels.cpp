@@ -4,6 +4,7 @@
 //   phis_calibrate_levels src/dsp/LevelTable.h          全部測り直す
 //   phis_calibrate_levels src/dsp/LevelTable.h tele     テレだけ測り直す（ストラトは今の表のまま）
 //   phis_calibrate_levels src/dsp/LevelTable.h dead     ブラッシングだけ測り直す（ほかの奏法は今の表のまま）
+//   phis_calibrate_levels src/dsp/LevelTable.h normal   通常の奏法だけ測り直す
 //
 // 全部の弦・フレット・ベロシティを弾いてラウドネス（耳の感じる音量）を測り、
 // 「同じベロシティならどの音も同じ音量」になるように足し引きする量 [dB] を表にする。
@@ -51,8 +52,8 @@ double loudness(const std::vector<float>& x)
     return 10.0 * std::log10(sum / static_cast<double>(x.size()) + 1e-20);
 }
 
-constexpr int kNumKinds = 4; // 通常、ブラッシング、ナチュラルハーモニクス、ピッキングハーモニクス（Guitar::evenLevel と同じ順）
-constexpr int kKeyswitch[kNumKinds] = { 0, 1, 3, 4 };
+constexpr int kNumKinds = 5; // 通常、ブラッシング、ナチュラルハーモニクス、ピッキングハーモニクス、スライドの弾き始め（Guitar::evenLevel と同じ順）
+constexpr int kKeyswitch[kNumKinds] = { 0, 1, 3, 4, 2 };
 
 double measure(int kind, int string, int column, float velocity, int selector)
 {
@@ -90,7 +91,7 @@ int main(int argc, char** argv)
     static double level[kNumKinds][kNumSelectors][numVelocities][6][23];
     const std::string_view only = argc > 2 ? argv[2] : "";
     // 測り直す組か。そうでない組は今の表を写す
-    auto measured = [&](int kind, int selector) { return (only != "tele" || selector >= 5) && (only != "dead" || kind == 1); };
+    auto measured = [&](int kind, int selector) { return (only != "tele" || selector >= 5) && (only != "dead" || kind == 1) && (only != "normal" || kind == 0); };
     // 1 本の弦の 1 つのベロシティを仕事の単位にして、CPU のコア数だけ並行して測る
     std::atomic<int> next { 0 };
     std::vector<std::thread> workers;
@@ -117,7 +118,7 @@ int main(int argc, char** argv)
                       "#include <array>\n\nnamespace phis {\n\n"
                       "inline constexpr std::array<float, %d> kLevelVelocities {", numVelocities);
     for (int v = 0; v < numVelocities; ++v)
-        std::fprintf(out, "%s%.1ff", v ? ", " : " ", static_cast<double>(phis::kLevelVelocities[static_cast<std::size_t>(v)]));
+        std::fprintf(out, "%s%.2ff", v ? ", " : " ", static_cast<double>(phis::kLevelVelocities[static_cast<std::size_t>(v)]));
     std::fprintf(out, " };\ninline constexpr short kLevelTable[%d][%d][%d][6][23] {\n", kNumKinds, kNumSelectors, numVelocities);
     for (int kind = 0; kind < kNumKinds; ++kind) {
         std::fprintf(out, "{\n");

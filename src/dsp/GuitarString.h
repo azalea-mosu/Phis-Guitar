@@ -44,6 +44,9 @@ struct PluckParams {
     float hardShelfDb = 14.0f;     // 高域を持ち上げる量 [dB]
     float hardShelfHz = 1500.0f;   // 持ち上げ始める周波数 [Hz]
     float hardGain = 0.8f;         // 振れ幅（全体の音量）の倍率
+    float hardShelfCurve = 1.0f;   // 0.8 → 1.0 の途中での高域の増え方（1 = 直線、2 = 最後のほうで急に増える）
+    float burstDb = 0.0f;          // 弾いた瞬間だけ余分に大きく振れる量 [dB]（Guitar.cpp の kBurstDb）
+    float tensionScale = 1.0f;     // 張力変化（弾いた直後の音程の上がり）の倍率
 };
 
 // ノートオフで指が弦に触れたまま浮くときの情報（ハーモニクスが残る）
@@ -177,6 +180,9 @@ private:
         float coefSmooth = 0.01f;
         // 弦に軽く触れた指・手のひら（櫛形フィルタで表す。touchM = 0 なら触れていない）
         std::size_t touchM = 0;
+        bool bursting = false;
+        float burstLoss[2] { 0.0f, 0.0f }; // 1 周ごとに余分に失う割合 [低い成分, 高い成分]
+        float burstLow = 0.0f, burstCoef = 0.0f;
         float touchG = 0.0f;
 
         // 弦の支え方フィルタ（横だけで使う）。倍音ごとに音程を少しずつずらすオールパス
@@ -290,6 +296,10 @@ private:
                 x = reflectFromFingers(x);
             if (touchM > 0) // M サンプル前（触れた点から近い端までの往復ぶん）の波と混ぜる
                 x = (1.0f - 0.5f * touchG) * x + 0.5f * touchG * delay.readInt(touchM);
+            if (bursting) { // 強く弾いた直後の余分な振れを失う（GuitarString::burst_ の説明）
+                burstLow += burstCoef * (x - burstLow); // 1 次ローパスで低い成分を取り出し、残りを高い成分とする
+                x = burstLow / (1.0f + burstLoss[0]) + (x - burstLow) / (1.0f + burstLoss[1]);
+            }
             const float out = x + input;
             delay.write(out);
             return out;
@@ -321,6 +331,15 @@ private:
     float contactMakeup_ = 1.0f, makeupBase_ = 1.0f;
     void startShadow();
     void followShadow(); // 複製したループに、音程と損失の変化を写す
+    // ---- 強く弾いた直後だけの大きな振れ ----
+    // 励振を burstDb だけ大きくし、増やした分を、ループの損失で少しずつ失わせる。
+    // burst_ は「1 サンプルあたりに失う量（自然対数）」で、指数関数で減っていく。全部足すとちょうど増やした量になるので、
+    // 余韻の大きさは変わらない。1 周に 1 回かかる損失なので、使うときは周期（サンプル数）を掛ける。
+    // [0] = 低い成分（大きく増えて速く減る）、[1] = 高い成分（少し増えてゆっくり減る）
+    float burst_[2] { 0.0f, 0.0f }, burstDecay_[2] { 0.0f, 0.0f };
+    void startBurst(float db);
+    void updateBurst();
+    float tensionScale_ = 1.0f; // 弾いたときの PluckParams::tensionScale（ハンマリングでも引き継ぐ）
     float polGain_[2] { 1.0f, 0.0f }; // 励振の振り分け
     float pickupWeight_[2] { 1.0f, kHorizontalPickupWeight }; // ピックアップの感度（磁石へ向かう縦方向が主）
 

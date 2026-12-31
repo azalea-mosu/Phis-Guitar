@@ -159,6 +159,12 @@ constexpr float kPickCutoffBaseHz = 1500.0f;
 // 巻弦の弾いた瞬間の 4〜12kHz が実機より出すぎたので下げた（離す山を大きくした分の高域を丸める）
 constexpr float kWoundFrettedPickCutoffScale = 0.4f;
 
+// ---- 強く弾いた瞬間だけの大きな振れ（Guitar.cpp の kBurstDb の説明） ----
+// 録音 C（単音の強）では、低い成分は大きく増えて 20ms ほどで元に戻り、高い成分は控えめに増えて 3 倍ほど長く残っていた
+constexpr float kBurstSplitHz = 1270.0f;           // 低い成分と高い成分の境目
+constexpr float kBurstHighShare = 0.66f;           // 高い成分の増える量（低い成分に対する dB の比）
+constexpr float kBurstSec[2] = { 0.015f, 0.048f }; // 失う時定数 [低い成分, 高い成分]
+
 // ---- ピックが弦を押さえたまま止まっていた分（保持） ----
 // 押す力の最大値に対する、押し始める前から弦をすでに押していた力の割合。押弦と開放弦で別。
 // 弦を「押して変位させてから離す」と各倍音は 1/n²（三角形）、「叩く」と 1/n で、
@@ -940,12 +946,12 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         holdPart_[i] = lp2;
     }
 
-    tensionShare_ = 1.0f;
+    tensionShare_ = p.tensionScale;
     // ---- 強さによる明るさ: 1.5kHz より上を持ち上げる/下げるシェルフ（kVelocityShelfHz の説明） ----
     // 1 次ローパスで低い成分 low を取り出し、残り（高い成分）だけを g 倍する:  out = low + g·(x − low)
     {
         const float x = (p.velocity - kVelocityRef) / (1.0f - kVelocityRef); // 0.8 で 0、1.0 で 1
-        const float db = x > 0.0f ? p.hardShelfDb * x : kVelocityShelfSoftDb * x;
+        const float db = x > 0.0f ? p.hardShelfDb * std::pow(x, p.hardShelfCurve) : kVelocityShelfSoftDb * x;
         if (db != 0.0f) {
             const float g = std::pow(10.0f, db / 20.0f);
             const float b = std::exp(-2.0f * static_cast<float>(kPi) * (x > 0.0f ? p.hardShelfHz : kVelocityShelfHz) / fs);
@@ -966,7 +972,7 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
             // 1 弦で上がり続けたのは、張力が揺れるとループの長さが揺れて振動が増え、張力がさらに上がる循環のため。
             // 張力をローパスや長い平均で求める案は、0.8 の倍音・減衰まで変わってしまった（要件 56 → 52）ので使わなかった。
             if (x > 0.0f && after > 0.0f)
-                tensionShare_ = std::pow(std::min(before / after, 1.0f), kHardTensionExponent);
+                tensionShare_ *= std::pow(std::min(before / after, 1.0f), kHardTensionExponent);
         }
     }
 
@@ -996,6 +1002,42 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
         const float gain = p.level * hardGain * norm * 0.35f * velocityGain / std::sqrt(position * (1.0f - position));
         for (std::size_t i = 0; i < len; ++i)
             excitation_[i] *= gain;
+    }
+}
+
+// 強く弾いた瞬間だけの大きな振れを始める（ヘッダーの burst_ の説明）。励振を作った後に呼ぶ
+void GuitarString::startBurst(float db)
+{
+    for (auto* pol : { &pol_[0], &pol_[1], &shadow_ }) {
+        pol->bursting = db > 0.0f;
+        pol->burstLoss[0] = pol->burstLoss[1] = pol->burstLow = 0.0f;
+        pol->burstCoef = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * kBurstSplitHz / static_cast<float>(sampleRate_));
+    }
+    if (db <= 0.0f)
+        return;
+    const float logGain[2] { db * std::log(10.0f) / 20.0f, db * kBurstHighShare * std::log(10.0f) / 20.0f };
+    const float gain[2] { std::exp(logGain[0]), std::exp(logGain[1]) };
+    float low = 0.0f;
+    for (std::size_t i = 0; i < excitationLength_; ++i) {
+        low += pol_[0].burstCoef * (excitation_[i] - low);
+        excitation_[i] = gain[0] * low + gain[1] * (excitation_[i] - low);
+    }
+    for (int k = 0; k < 2; ++k) {
+        const float samples = kBurstSec[k] * static_cast<float>(sampleRate_);
+        burst_[k] = logGain[k] / samples; // exp(-t / samples) を全部足すと samples なので、合計は logGain になる
+        burstDecay_[k] = std::exp(-1.0f / samples);
+    }
+}
+
+void GuitarString::updateBurst()
+{
+    for (int k = 0; k < 2; ++k)
+        burst_[k] *= burstDecay_[k];
+    const bool on = burst_[1] > 1e-8f; // 高い成分のほうが後まで残る
+    for (auto* pol : { &pol_[0], &pol_[1], &shadow_ }) {
+        pol->bursting = on;
+        for (int k = 0; k < 2; ++k)
+            pol->burstLoss[k] = burst_[k] * currentPeriod_;
     }
 }
 
@@ -1050,6 +1092,9 @@ void GuitarString::pluck(float frequencyHz, float inharmonicity, const PluckPara
 
     buildExcitation(static_cast<float>(sampleRate_) / frequencyHz, p);
 
+    tensionScale_ = p.tensionScale;
+    startBurst(p.burstDb);
+
     excitationPos_ = 0;
     active_ = true;
     envelope_ = 1.0f;
@@ -1073,6 +1118,7 @@ void GuitarString::legato(float frequencyHz, float inharmonicity, float strength
     // 指がフレットを叩く（ハンマリング）/ はじく（プリング）小さな励振。
     // 指は柔らかく、弦のフレット寄りの位置に当たるので、暗めで短いパルスにする。
     PluckParams p;
+    p.tensionScale = tensionScale_;
     p.velocity = std::clamp(strength, 0.0f, 1.0f);
     p.pluckPosition = 0.06f;
     p.brightness = 0.35f;
@@ -1337,6 +1383,9 @@ float GuitarString::process()
     const float bridge = bridgeIn_;
     bridgeIn_ = 0.0f;
     bridgeEnv_ = std::max(std::abs(bridge), bridgeEnv_ * envelopeDecay_);
+
+    if (pol_[0].bursting)
+        updateBurst();
 
     const float v = pol_[0].process(input * polGain_[0] + tick + bridge);
     lastVertical_ = v;

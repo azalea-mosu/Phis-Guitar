@@ -121,6 +121,29 @@ constexpr float kReleaseSnapWidth[6] = { 1.0f, 0.5f, 0.7f, 1.0f, 1.0f, 0.3f };
 constexpr float kHardShelfDb[6] = { 8.0f, 14.0f, 24.0f, 26.0f, 26.0f, 28.0f };
 constexpr float kHardShelfHz[6] = { 1500.0f, 1500.0f, 1500.0f, 4000.0f, 4000.0f, 4000.0f };
 constexpr float kHardGain[6] = { 0.9f, 0.8f, 0.5f, 0.6f, 0.6f, 0.6f };
+
+// ---- 強く弾いた瞬間だけの大きな振れ（普通に弾いた音だけ） ----
+// 実機の強いピッキングは、最初の 20ms ほどだけ全部の帯域が大きく、余韻は中くらいの強さと変わらない。
+// 別々の日の 2 つの録音（単音の弱・中・強と、コードを弾いた曲）で同じ形だった。
+// 700Hz 以下を余韻と比べると、単音の強で最初の 4ms が +10dB、次の 4ms が +5dB。モデルは +1dB と -1dB しかなかった。
+// 大きく引っぱった弦は、最初の数周期で余分なエネルギーを失う（フレットや指に当たる、など）と考え、
+// 励振を kBurstDb 大きくして、増やした分を GuitarString の kBurstSec の時定数で失わせる。
+constexpr float kBurstDb = 7.0f;
+// 高域のシェルフ（上の kHardShelfDb）は、境目を少し上げ、押す時間を延ばして 0.7〜2.5kHz の出すぎを抑える（1.0 での倍率）
+constexpr float kBurstShelfHzScale = 1.46f;
+constexpr float kBurstPushScale = 1.64f;
+// 0.8 → 1.0 の途中では、振れ幅が先に増え、明るさ（高域）は後から増える。
+// コードの録音は「最初の低音は大きいのに、高域は控えめ」という、この途中の状態だった
+constexpr float kBurstShelfCurve = 2.0f;
+
+// 弾いた直後の音程の上がり（普通に弾いた、押さえた弦だけ）。6 弦 → 1 弦。
+// 開放弦は別の録音（中）で +6〜12 セント上がり、モデルと合っているので変えない。
+// 単音の録音（5F・中）で、弾いた直後 60ms は 2 秒後より +0〜6 セントなのに、モデルは +2〜25 セント上がっていた。
+// 弦ごとに違うだけ音程がずれるので、和音がにごる。コードの録音でも、実機の音程はほとんど動かなかった。
+constexpr float kPluckTensionScale[6] = { 0.165f, 0.083f, 0.055f, 0.11f, 0.165f, 0.55f };
+// 強く弾いたときは、実機も最初の 60ms だけ +8〜20 セント上がる。0.8 → 1.0 で係数を大きくする（1.0 での倍率）
+constexpr float kPluckTensionHard[6] = { 1.8f, 1.8f, 3.0f, 3.0f, 3.0f, 3.0f };
+constexpr float kOpenTensionHard = 0.65f; // 開放弦: 最初の振れが大きくなった分を差し引いて、6 弦の最強の上がりを約 +10 セントに保つ
 // 押弦したプレーン弦（3・2・1 弦）の横の振動で、8kHz 付近だけを 1 周ごとに削る量 [dB]。6 弦 → 1 弦。
 // 実機のプレーン弦の押弦は、0.25〜1 秒の 4〜8kHz がモデルより小さかった（明るいアタックがすぐ消える）。
 // 縦と横を別々に鳴らすと、残っていた 4〜8kHz は横の振動だった
@@ -1141,6 +1164,17 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     p.hardShelfDb = kHardShelfDb[si];
     p.hardShelfHz = kHardShelfHz[si];
     p.hardGain = kHardGain[si];
+    // スライドは除く: 着いた後の余韻が 5 弦で 8〜12dB 小さくなった。弾き方が違うので、音量の表も別に持つ
+    const bool slide = request.articulation == Articulation::slide;
+    if (!dead && !pinch && !natural && !slide) {
+        const float hard = std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f); // 0.8 で 0、1.0 で 1
+        p.burstDb = kBurstDb * hard * (2.0f - hard); // 先に大きく増えて、最後はゆるやか
+        p.hardShelfHz *= std::pow(kBurstShelfHzScale, hard);
+        p.hardShelfCurve = kBurstShelfCurve;
+        p.pushSec *= std::pow(kBurstPushScale, hard);
+        p.tensionScale = fret > 0 ? kPluckTensionScale[si] * std::pow(kPluckTensionHard[si], hard)
+                                  : std::pow(kOpenTensionHard, hard);
+    }
     if (natural || pinch || request.articulation == Articulation::slide)
         p.jitter = 0.0f; // 音量まで揺れてしまう奏法（スライドは、出発点の揺れが着いた後まで残る）
     else if (dead) {
@@ -1197,7 +1231,7 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     auto& st = state_[si];
     st.levelTarget = dead    ? evenLevel(1, s, fret, velocity) * request.gain
                    : natural ? evenLevel(2, s, midiNote - specs_[si].openNote - 12, velocity)
-                             : evenLevel(pinch ? 3 : 0, s, fret, velocity);
+                             : evenLevel(pinch ? 3 : slide ? 4 : 0, s, fret, velocity);
     if (!wasActive)
         st.level = st.levelTarget; // 鳴っていた弦なら、render の中で約 1ms かけて移る
     st.contactPeakMm = 0.0f;
