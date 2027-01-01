@@ -205,7 +205,12 @@ constexpr float kHeardHighBoost[8] = { 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 0.2f,
 
 // テレを弾くたびのばらつき（ストラト = 1。noteOn の説明）
 constexpr float kEvenPluckJitter = 0.1f;
-constexpr float kHardPluckJitter = 0.25f; // ストラトを一番強く弾いたとき（noteOn の説明）
+// ストラトの普通の強さ [開放弦, 押さえた弦]。どちらも 1 だと、弱〜中の弾き直しで開放弦の音量が最大 0.46dB 揺れた（上限は 0.3dB）
+constexpr float kPluckJitter[2] = { 0.62f, 0.9f };
+constexpr float kHardPluckJitter = 0.3f;   // ストラトを一番強く弾いたとき（noteOn の説明）。減らしすぎると Take を変えても同じ音になり、ダブリングにならない
+// 強く弾いたときに足す音量 [dB]（1.0 で。0.8 では 0）。4〜6kHz の山を削ると（GuitarString の kPresenceHz）、
+// 中→強で増える音量が 5.4 → 3.7dB に縮んだ（実機は 5.4dB）。音色はそのままに、音量だけを戻す
+constexpr float kHardLevelDb = 1.7f;
 constexpr float kEvenPluckNoise = 0.05f;
 
 // テレのピックアップの出力 [dB]。ストラトの同じ位置のピックアップと比べた値。[ブリッジ, ミドル（無い）, ネック]
@@ -1188,6 +1193,7 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     const bool slide = request.articulation == Articulation::slide;
     const bool plainPluck = !dead && !pinch && !natural && !slide;
     if (plainPluck) {
+        p.presenceCut = true;
         const float hard = std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f); // 0.8 で 0、1.0 で 1
         p.burstDb = kBurstDb * hard * (2.0f - hard); // 先に大きく増えて、最後はゆるやか
         p.hardShelfHz *= std::pow(kBurstShelfHzScale, hard);
@@ -1210,9 +1216,10 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
         p.noiseJitter = kEvenPluckNoise;
     } else if (plainPluck) {
         // ストラトも、強く弾くほど（0.8 → 1.0）ばらつきを減らす。減らさないと、同じ強さの弾き直しで音量が最大 0.7dB 揺れた。
-        // 減らした後も、強い音は当たり方が毎回少し変わるので、連打どうしの違いは中くらいの強さより大きい
+        // 減らした後も、強い音は当たり方が毎回少し変わるので、連打はまったく同じ音にはならない
         const float hard = std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f);
-        p.jitter = p.noiseJitter = std::pow(kHardPluckJitter, hard);
+        const float soft = kPluckJitter[fret > 0 ? 1 : 0];
+        p.jitter = p.noiseJitter = soft * std::pow(kHardPluckJitter / soft, hard);
     }
     if (fret > 0)
         p.level = std::pow(10.0f, (dead ? kDeadPluckLevelDb[si] : kFrettedPluckLevelDb[si]) / 20.0f);
@@ -1258,6 +1265,8 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     st.levelTarget = dead    ? evenLevel(1, s, fret, velocity) * request.gain
                    : natural ? evenLevel(2, s, midiNote - specs_[si].openNote - 12, velocity)
                              : evenLevel(pinch ? 3 : slide ? 4 : 0, s, fret, velocity);
+    if (plainPluck)
+        st.levelTarget *= std::pow(10.0f, kHardLevelDb * std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f) / 20.0f);
     if (!wasActive)
         st.level = st.levelTarget; // 鳴っていた弦なら、render の中で約 1ms かけて移る
     st.contactPeakMm = 0.0f;

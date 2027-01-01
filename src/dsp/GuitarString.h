@@ -35,6 +35,7 @@ struct PluckParams {
     float brightness = 0.5f;     // 0..1 ピックの硬さ・アタックの明るさ
     float jitter = 1.0f;         // 弾くたびのばらつきの倍率。節の近くを弾くハーモニクスでは、わずかな位置の差で音量が変わるので 0 にする
     float noiseJitter = 1.0f;    // 励振に混ぜる小さな雑音のうち、弾くたびに変わる割合（残りは毎回同じ波形）
+    bool presenceCut = false;    // 4〜6kHz の山を削るか（普通に弾いた音だけ。GuitarString.cpp の kPresenceHz の説明）
     float timingJitter = 1.0f;   // 弾く位置と押す時間のばらつきの倍率（jitter に掛ける）。どちらも 1 サンプル単位に丸められる
     float pushSec = 0.0015f;     // ピックが弦を押している時間 [秒]（実機の波形から）。0 = ゆっくり押してから離す
     float releaseSnap = 0.0f;    // 離す瞬間の鋭い山の高さ（押す力の最大値に対する倍率。Guitar.cpp の kReleaseSnap）

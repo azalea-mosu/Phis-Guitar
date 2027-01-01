@@ -159,6 +159,17 @@ constexpr float kPickCutoffBaseHz = 1500.0f;
 // 巻弦の弾いた瞬間の 4〜12kHz が実機より出すぎたので下げた（離す山を大きくした分の高域を丸める）
 constexpr float kWoundFrettedPickCutoffScale = 0.4f;
 
+// ---- 4〜6kHz の出すぎ ----
+// 押さえた弦は、単音の録音 3 つ（ネック・ブリッジ・強弱）でも、コードを弾いた録音（センター）でも、4〜6kHz だけが
+// 実機より大きかった（中で平均 +3dB、強で +6〜9dB。1〜2kHz や 8kHz より上はそれほどでもない）。
+// 弾いた瞬間も余韻も同じだけ大きいので、減り方ではなく、弦に入れる励振の側を削る
+// （弦のループは線形なので、入口で削ると、立ち上がりと余韻の比も、減り方も変わらない）。
+// 弱い音（0.55 以下）は合っているので変えない。開放弦は中では合っているので、0.8 より強い分だけ削る
+constexpr float kPresenceHz = 5000.0f;
+constexpr float kPresenceQ = 1.0f;
+constexpr float kPresenceMidDb = 4.0f;  // ベロシティ 0.8 で削る量（押さえた弦）
+constexpr float kPresenceHardDb = 3.0f; // 1.0 でさらに削る量
+
 // ---- 強く弾いた瞬間だけの大きな振れ（Guitar.cpp の kBurstDb の説明） ----
 // 録音 C（単音の強）では、低い成分は大きく増えて 20ms ほどで元に戻り、高い成分は控えめに増えて 3 倍ほど長く残っていた
 constexpr float kBurstSplitHz = 1300.0f;          // 低い成分と高い成分の境目
@@ -973,6 +984,37 @@ void GuitarString::buildExcitation(float period, const PluckParams& p)
             // 張力をローパスや長い平均で求める案は、0.8 の倍音・減衰まで変わってしまった（要件 56 → 52）ので使わなかった。
             if (x > 0.0f && after > 0.0f)
                 tensionShare_ *= std::pow(std::min(before / after, 1.0f), kHardTensionExponent);
+        }
+    }
+
+    // ---- 4〜6kHz の山を削る（kPresenceHz の説明） ----
+    if (p.presenceCut) {
+        const float mid = std::clamp((p.velocity - 0.55f) / 0.25f, 0.0f, 1.0f); // 0.55 で 0、0.8 で 1
+        const float hard = std::clamp((p.velocity - kVelocityRef) / (1.0f - kVelocityRef), 0.0f, 1.0f); // 0.8 で 0、1.0 で 1
+        const float cutDb = (fretted ? kPresenceMidDb * mid : 0.0f) + kPresenceHardDb * hard;
+        if (cutDb > 0.0f) {
+            // ピーキング EQ（2 次のフィルタ。RBJ の式）。山の中心だけを cutDb 下げ、離れた帯域は変えない
+            const float A = std::pow(10.0f, -cutDb / 40.0f);
+            const float w = 2.0f * static_cast<float>(kPi) * kPresenceHz / fs;
+            const float alpha = std::sin(w) / (2.0f * kPresenceQ);
+            const float a0 = 1.0f + alpha / A;
+            const float b0 = (1.0f + alpha * A) / a0, b2 = (1.0f - alpha * A) / a0;
+            const float c1 = -2.0f * std::cos(w) / a0, a2 = (1.0f - alpha / A) / a0; // この形の EQ では b1 = a1
+            float z1 = 0.0f, z2 = 0.0f;
+            float before = 0.0f, after = 0.0f;
+            for (std::size_t i = 0; i < len; ++i) {
+                const float in = excitation_[i];
+                const float out = b0 * in + z1;
+                z1 = c1 * in - c1 * out + z2;
+                z2 = b2 * in - a2 * out;
+                excitation_[i] = out;
+                before += in * in;
+                after += out * out;
+            }
+            // 張力（弾いた直後の音程の上がり）は振動のエネルギーから計算している。削った分だけ上がりが減る
+            // （強で +10 → +5.5 セント。実機は +10.3）ので、削る前のエネルギーで計算したのと同じになるよう戻す
+            if (after > 0.0f)
+                tensionShare_ *= before / after;
         }
     }
 
