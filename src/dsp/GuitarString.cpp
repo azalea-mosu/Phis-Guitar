@@ -161,9 +161,9 @@ constexpr float kWoundFrettedPickCutoffScale = 0.4f;
 
 // ---- 強く弾いた瞬間だけの大きな振れ（Guitar.cpp の kBurstDb の説明） ----
 // 録音 C（単音の強）では、低い成分は大きく増えて 20ms ほどで元に戻り、高い成分は控えめに増えて 3 倍ほど長く残っていた
-constexpr float kBurstSplitHz = 1270.0f;           // 低い成分と高い成分の境目
-constexpr float kBurstHighShare = 0.66f;           // 高い成分の増える量（低い成分に対する dB の比）
-constexpr float kBurstSec[2] = { 0.015f, 0.048f }; // 失う時定数 [低い成分, 高い成分]
+constexpr float kBurstSplitHz = 1300.0f;          // 低い成分と高い成分の境目
+constexpr float kBurstHighShare = 0.44f;           // 高い成分の増える量（低い成分に対する dB の比）
+constexpr float kBurstSec[2] = { 0.025f, 0.059f }; // 失う時定数 [低い成分, 高い成分]
 
 // ---- ピックが弦を押さえたまま止まっていた分（保持） ----
 // 押す力の最大値に対する、押し始める前から弦をすでに押していた力の割合。押弦と開放弦で別。

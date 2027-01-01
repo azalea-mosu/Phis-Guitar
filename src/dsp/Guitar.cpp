@@ -128,13 +128,13 @@ constexpr float kHardGain[6] = { 0.9f, 0.8f, 0.5f, 0.6f, 0.6f, 0.6f };
 // 700Hz 以下を余韻と比べると、単音の強で最初の 4ms が +10dB、次の 4ms が +5dB。モデルは +1dB と -1dB しかなかった。
 // 大きく引っぱった弦は、最初の数周期で余分なエネルギーを失う（フレットや指に当たる、など）と考え、
 // 励振を kBurstDb 大きくして、増やした分を GuitarString の kBurstSec の時定数で失わせる。
-constexpr float kBurstDb = 7.0f;
-// 高域のシェルフ（上の kHardShelfDb）は、境目を少し上げ、押す時間を延ばして 0.7〜2.5kHz の出すぎを抑える（1.0 での倍率）
-constexpr float kBurstShelfHzScale = 1.46f;
-constexpr float kBurstPushScale = 1.64f;
+constexpr float kBurstDb = 9.61f;
+// 高域のシェルフ（上の kHardShelfDb）は、境目を上げ、押す時間を延ばして 0.7〜2.5kHz の出すぎを抑える（1.0 での倍率）
+constexpr float kBurstShelfHzScale = 2.65f;
+constexpr float kBurstPushScale = 2.94f;
 // 0.8 → 1.0 の途中では、振れ幅が先に増え、明るさ（高域）は後から増える。
 // コードの録音は「最初の低音は大きいのに、高域は控えめ」という、この途中の状態だった
-constexpr float kBurstShelfCurve = 2.0f;
+constexpr float kBurstShelfCurve = 1.45f;
 
 // 弾いた直後の音程の上がり（普通に弾いた、押さえた弦だけ）。6 弦 → 1 弦。
 // 開放弦は別の録音（中）で +6〜12 セント上がり、モデルと合っているので変えない。
@@ -154,9 +154,28 @@ constexpr float kOpenTensionHard = 0.65f; // 開放弦: 最初の振れが大き
 // 2 弦は 0.05 に（3.2〜6.4kHz −27 / −36 → −29）
 constexpr float kFrettedHorizontalHighDb[6] = { 0.0f, 0.0f, 0.27f, 0.1f, 0.05f, 0.1f };
 
-GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret)
+// 普通に弾いた音の、押弦の損失。上の表（1 つずつ手で決めた値）から、3 つの録音（ネック・ブリッジ PU の 5・7・12F と、
+// 強さを変えた 5F）の「帯域ごとの音量の減り方」を同時に見て、どの録音も大きく悪くしない範囲で探し直した。
+// 1 つの録音だけに合わせると、別の録音で悪くなった（同じ音を弾き直しただけでも、減り方は 3〜10dB 違う）。
+// 励振のローパス（horizontalLpHz）は変えていない。変えると減り方ではなく、弾いた瞬間の大きさが変わる。
+// 1 弦は、減り方は良くなっても弾いた瞬間が悪くなったので元のまま。
+// スライドやハーモニクスは音量の表が上の値で測ってあるので、上の表を使い続ける。
+//   順番: どの周波数にも足す量, 縦の高域 [dB/周], 縦の中域, その境目 [Hz], 横のローパス [Hz], 横の中域, その境目 [Hz], 横の高域 [dB/周]
+constexpr GuitarString::FrettedLoss kPluckFrettedLoss[6] = {
+    { 0.066f, 0.144f, 0.235f, 428.0f, 200.0f, 0.222f, 460.0f, 0.005f },   // 6 弦
+    { 0.0296f, 0.0577f, 0.277f, 250.0f, 200.0f, 0.0428f, 467.0f, 0.0056f },
+    { 0.0494f, 0.052f, 0.3f, 1100.0f, 400.0f, 0.009f, 250.0f, 0.0433f },
+    { 0.0053f, 0.0525f, 0.14f, 1120.0f, 0.0f, 0.205f, 338.0f, 0.0056f },
+    { 0.0086f, 0.0105f, 0.321f, 481.0f, 0.0f, 0.296f, 1460.0f, 0.0452f },
+    { 0.015f, 0.0f, 0.15f, 700.0f, 0.0f, 0.05f, 700.0f, 0.1f },           // 1 弦（上の表と同じ）
+};
+
+// plainPluck: 普通に弾いた音か（スライド・ハーモニクス・ブラッシングは false）
+GuitarString::FrettedLoss frettedLossFor(int stringIndex, int fret, bool plainPluck = false)
 {
     GuitarString::FrettedLoss loss;
+    if (fret > 0 && plainPluck)
+        return kPluckFrettedLoss[stringIndex];
     if (fret > 0) {
         loss.extraRate = kFrettedLossRate[stringIndex];
         loss.highDbPerPass = kFrettedHighDb[stringIndex];
@@ -186,6 +205,7 @@ constexpr float kHeardHighBoost[8] = { 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 0.2f,
 
 // テレを弾くたびのばらつき（ストラト = 1。noteOn の説明）
 constexpr float kEvenPluckJitter = 0.1f;
+constexpr float kHardPluckJitter = 0.25f; // ストラトを一番強く弾いたとき（noteOn の説明）
 constexpr float kEvenPluckNoise = 0.05f;
 
 // テレのピックアップの出力 [dB]。ストラトの同じ位置のピックアップと比べた値。[ブリッジ, ミドル（無い）, ネック]
@@ -856,7 +876,7 @@ void Guitar::playLegato(int stringIndex, int midiNote, float strength)
     }
     stopSlide(stringIndex);
     state_[si].fret = fret;
-    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
+    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret, articulation_ == Articulation::normal));
     strings_[si].legato(midiToHz(midiNote), inharmonicityFor(stringIndex, fret), strength, nextSeed(stringIndex));
     setFretGeometry(stringIndex, fret);
 }
@@ -1166,7 +1186,8 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
     p.hardGain = kHardGain[si];
     // スライドは除く: 着いた後の余韻が 5 弦で 8〜12dB 小さくなった。弾き方が違うので、音量の表も別に持つ
     const bool slide = request.articulation == Articulation::slide;
-    if (!dead && !pinch && !natural && !slide) {
+    const bool plainPluck = !dead && !pinch && !natural && !slide;
+    if (plainPluck) {
         const float hard = std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f); // 0.8 で 0、1.0 で 1
         p.burstDb = kBurstDb * hard * (2.0f - hard); // 先に大きく増えて、最後はゆるやか
         p.hardShelfHz *= std::pow(kBurstShelfHzScale, hard);
@@ -1187,12 +1208,17 @@ void Guitar::pluckNow(int s, const PluckRequest& request)
         // 同じ強さで弾いても音量が最大 1dB 揺れた（弱く弾いても 0.4dB）。0.3dB 以下にするための値
         p.jitter = kEvenPluckJitter;
         p.noiseJitter = kEvenPluckNoise;
+    } else if (plainPluck) {
+        // ストラトも、強く弾くほど（0.8 → 1.0）ばらつきを減らす。減らさないと、同じ強さの弾き直しで音量が最大 0.7dB 揺れた。
+        // 減らした後も、強い音は当たり方が毎回少し変わるので、連打どうしの違いは中くらいの強さより大きい
+        const float hard = std::clamp((velocity - 0.8f) / 0.2f, 0.0f, 1.0f);
+        p.jitter = p.noiseJitter = std::pow(kHardPluckJitter, hard);
     }
     if (fret > 0)
         p.level = std::pow(10.0f, (dead ? kDeadPluckLevelDb[si] : kFrettedPluckLevelDb[si]) / 20.0f);
 
     const bool wasActive = strings_[si].isActive();
-    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret));
+    strings_[si].setFrettedLoss(frettedLossFor(static_cast<int>(si), fret, plainPluck));
     strings_[si].setDead(dead, midiToHz(specs_[si].openNote), bridgeImpedance_[si]);
     // ---- ハーモニクス: 触れる位置（ブリッジからの割合）----
     float touch = 0.0f;
